@@ -1,0 +1,24 @@
+# Ditto on Apple silicon (PyTorch + MPS), Python 3.10. Tested: M5 Pro, macOS 26, torch 2.3.0.
+# See docs/MAC_SETUP.md. NVIDIA-only packages (tensorrt, cuda-python, polygraphy) are not needed.
+torch==2.3.0
+numpy==1.26.4
+scipy==1.13.1
+onnxruntime==1.23.2
+mediapipe==0.10.21
+opencv-python==4.10.0.84
+opencv-contrib-python==4.10.0.84
+librosa==0.10.2.post1
+soundfile
+imageio==2.34.2
+imageio-ffmpeg
+scikit-image==0.24.0
+pillow
+cython
+filetype
+colored
+tqdm
+# bench + web UI
+fastapi
+uvicorn
+python-multipart
+psutil

@@ -1,0 +1,537 @@
+"""Ditto benchmark viewer + live demo (adapted from leapTalkGit/bench/ui_server.py).
+
+python bench/ui_server.py                                  # Mac: http://localhost:8075 (mic works on localhost)
+python bench/ui_server.py --backend trt --scheme https     # 4090; scheme/port/domain/cert also from bench/.env
+
+bench/.env (gitignored, see bench/.env.example):
+  DITTO_UI_SCHEME=https|http   DITTO_UI_PORT=8075   DITTO_UI_DOMAIN=<your domain>
+  DITTO_UI_SSL_CERT=<full-chain cert>   DITTO_UI_SSL_KEY=<private key>
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import bisect
+import concurrent.futures
+import json
+import math
+import os
+import shutil
+import sys
+import time
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import devutil  # noqa: E402  (before torch)
+import ditto_core  # noqa: E402
+import numpy as np  # noqa: E402
+import uvicorn  # noqa: E402
+from ditto_core import BENCH, DittoRunner  # noqa: E402
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
+
+RUNTIME = BENCH / "runtime" / "ui"
+UPLOADS = RUNTIME / "uploads"
+CROPS = RUNTIME / "crops"
+UI_IMAGE = ditto_core.DEFAULT_IMAGE
+for d in (RUNTIME, UPLOADS, CROPS):
+    d.mkdir(parents=True, exist_ok=True)
+(BENCH / "outputs").mkdir(exist_ok=True)
+
+app = FastAPI()
+
+GPU = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpu")
+ENC = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="enc")
+TAKE = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="take")  # threaded engine output
+gpu_lock = asyncio.Lock()
+runner: DittoRunner | None = None
+server_cfg: dict = {}
+SIZES = (1920, 512)  # max output side: 1920 = keep the photo size
+STEPS = (5, 10, 20)  # online LMDM DDIM steps (released online cfg: 10)
+NS_STEPS = (10, 25, 50)  # offline DDIM steps (released offline cfg: 50)
+
+
+def load_env(path: Path) -> None:
+    """Minimal KEY=VALUE loader; real environment variables win."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def pick(v, choices, default, name):
+    v = int(v or default)
+    if v not in choices:
+        raise HTTPException(400, f"{name} must be one of {choices}")
+    return v
+
+
+def audio_list():
+    f = BENCH / "audios.txt"
+    return [str((BENCH / l.strip()).resolve()) for l in f.read_text().splitlines() if l.strip()]
+
+
+def resolve_audio(audio: str) -> Path:
+    if audio.startswith("bench:"):
+        return Path(audio_list()[int(audio.split(":", 1)[1])])
+    p = UPLOADS / Path(audio).name
+    if not p.exists():
+        raise HTTPException(404, "audio not found")
+    return p
+
+
+def avatar_list():
+    return sorted(p.name for p in (BENCH / "avatars").iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
+
+
+def resolve_image(image: str | None) -> Path:
+    if not image or image == "default":
+        return UI_IMAGE
+    if image.startswith("avatar:"):
+        p = BENCH / "avatars" / Path(image.split(":", 1)[1]).name
+    else:
+        p = UPLOADS / Path(image).name
+    if not p.exists():
+        raise HTTPException(404, "image not found")
+    return p
+
+
+FACE_RATIO = (1.2, 4.0)
+_crops: dict = {}
+
+
+def resolve_face_ratio(ratio) -> float | None:
+    if ratio in (None, "", 0, False):
+        return None
+    ratio = round(float(ratio), 2)
+    if not FACE_RATIO[0] <= ratio <= FACE_RATIO[1]:
+        raise HTTPException(400, f"face_crop ratio must be in {FACE_RATIO}")
+    return ratio
+
+
+def face_cropped(image_path: Path, ratio: float | None):
+    """Image to use, plus crop info for the page. No face -> the full image is used."""
+    if ratio is None:
+        return image_path, None
+    key = (str(image_path), ratio)
+    if key not in _crops:
+        out = CROPS / f"{image_path.stem}_{ratio:.2f}.png"
+        info = ditto_core.crop_to_face(image_path, ratio, out)
+        info["ratio"] = ratio
+        if info["found"]:
+            info["url"] = f"/runtime/crops/{out.name}"
+        _crops[key] = (out if info["found"] else image_path, info)
+    return _crops[key]
+
+
+def log(msg: str) -> None:
+    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
+
+
+async def on_gpu(fn, *a, **kw):
+    return await asyncio.get_running_loop().run_in_executor(GPU, lambda: fn(*a, **kw))
+
+
+class GenOpts(BaseModel):
+    audio: str
+    image: str | None = None
+    size: int = 1920
+    steps: int = 10
+    ns_steps: int = 50
+    face_crop: float | None = None  # face ratio; None = use the image as is
+    liveliness: bool = False  # our c3 blinks + head multipliers
+    eye_scale: float = 0.5
+    lip: float = 1.0
+    relax: float = 0.0
+
+
+def configure(req: GenOpts) -> dict:
+    """Apply per-request options to the shared runner (always under gpu_lock)."""
+    r = runner
+    r.steps = pick(req.steps, STEPS, 10, "steps")
+    r.ns_steps = pick(req.ns_steps, NS_STEPS, 50, "ns_steps")
+    size = pick(req.size, SIZES, 1920, "size")
+    lip, relax = min(2.0, max(0.5, float(req.lip))), min(1.0, max(0.0, float(req.relax)))
+    if req.liveliness:
+        r.liveliness = {"eyes": True, "head": True, "scale": min(2.0, max(0.1, float(req.eye_scale))), "lip": lip, "relax": relax}
+    elif lip != 1.0 or relax:
+        r.liveliness = {"eyes": False, "head": False, "lip": lip, "relax": relax}
+    else:
+        r.liveliness = None
+    return {"size": size, "steps": r.steps, "ns_steps": r.ns_steps, "liveliness": r.liveliness}
+
+
+# ---------------------------------------------------------------- API
+@app.get("/")
+def index():
+    return FileResponse(BENCH / "ui" / "index.html")
+
+
+@app.get("/api/info")
+def info():
+    import soundfile as sf
+    items = [{"id": f"bench:{i}", "name": Path(p).name, "duration_s": sf.info(p).duration}
+             for i, p in enumerate(audio_list())]
+    return {"audios": items, "avatars": avatar_list(), "default_avatar": UI_IMAGE.name, "server": server_cfg}
+
+
+@app.get("/api/results")
+def results():
+    return JSONResponse([json.loads(f.read_text()) for f in sorted((BENCH / "results").glob("*.json"))])
+
+
+@app.get("/media/bench_audio/{i}")
+def bench_audio(i: int):
+    return FileResponse(audio_list()[i])
+
+
+@app.get("/media/default_image")
+def default_image():
+    return FileResponse(UI_IMAGE)
+
+
+@app.get("/media/avatar/{name}")
+def avatar(name: str):
+    p = BENCH / "avatars" / Path(name).name
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+@app.post("/api/upload")
+async def upload(file: UploadFile = File(...)):
+    ext = Path(file.filename or "x").suffix.lower()[:6] or ".bin"
+    name = f"{uuid.uuid4().hex}{ext}"
+    (UPLOADS / name).write_bytes(await file.read())
+    return {"id": name}
+
+
+@app.post("/api/client_log")
+async def client_log(request: Request):
+    who = request.client.host if request.client else "?"
+    log(f"browser {who}: {(await request.body())[:1000].decode(errors='replace')}")
+    return {}
+
+
+class FaceCropReq(BaseModel):
+    image: str | None = None
+    ratio: float = 2.0
+
+
+@app.post("/api/face_crop")
+async def face_crop_preview(req: FaceCropReq):
+    image_path, ratio = resolve_image(req.image), resolve_face_ratio(req.ratio)
+    _, info = await asyncio.get_running_loop().run_in_executor(None, face_cropped, image_path, ratio)
+    return info
+
+
+@app.post("/api/nonstream")
+async def nonstream(req: GenOpts):
+    audio_path, image_path, ratio = resolve_audio(req.audio), resolve_image(req.image), resolve_face_ratio(req.face_crop)
+
+    def job(opts):
+        r = runner
+        t0 = time.perf_counter()
+        image, face = face_cropped(image_path, ratio)
+        audio = r.load_audio(audio_path)
+        n_f = math.ceil(len(audio) / r.sr * r.fps)
+        turn, prep = r.prepare(image, opts["size"], online=False, n_frames=n_f, live_seed=audio_path.name)
+        frames, d = r.generate_full(turn, audio)
+        t_enc = time.perf_counter()
+        name = f"ns_{uuid.uuid4().hex[:10]}.mp4"
+        r.save_mp4(frames, audio, RUNTIME / name)
+        enc = time.perf_counter() - t_enc
+        dur = len(audio) / r.sr
+        return {"url": f"/runtime/{name}", "audio_s": dur, "frames": int(frames.shape[0]), "prepare_s": prep,
+                "generate_s": d["total"], "stages": {k: d[k] for k in ditto_core.STAGES}, "encode_s": enc,
+                "total_s": time.perf_counter() - t0, "rtf": d["total"] / dur, "fps": frames.shape[0] / d["total"],
+                "width": int(frames.shape[2]), "height": int(frames.shape[1]), "face": face, **opts}
+
+    async with gpu_lock:
+        opts = configure(req)
+        return await on_gpu(job, opts)
+
+
+_background: set = set()
+
+
+class Frames:
+    """Messages for one streaming response: 1 byte kind (0 = JSON, 1 = fMP4 chunk), 4 byte big-endian length,
+    payload. One chunked HTTP(S) response instead of a WebSocket (see leapTalkGit/bench/ui_server.py)."""
+
+    def __init__(self):
+        self.q: asyncio.Queue = asyncio.Queue()
+
+    def json(self, obj: dict) -> None:
+        b = json.dumps(obj).encode()
+        self.q.put_nowait(b"\x00" + len(b).to_bytes(4, "big") + b)
+
+    def video(self, b: bytes) -> None:
+        self.q.put_nowait(b"\x01" + len(b).to_bytes(4, "big") + b)
+
+
+class ChunkSender:
+    """GPU makes the next chunk while a CPU thread encodes this one; then sends JSON meta + fMP4 bytes.
+    Ditto's output lags its input, so some audio slices return no frames (nothing is sent for those)."""
+
+    def __init__(self, out: Frames, r: DittoRunner, t_req: float):
+        self.out, self.r, self.t_req = out, r, t_req
+        self.t0 = time.perf_counter()  # audio stream start
+        self.out_dir = RUNTIME / f"st_{uuid.uuid4().hex[:10]}"
+        self.out_dir.mkdir()
+        self.compute_s, self.n, self.frames = 0.0, 0, 0
+        self.fed: list[tuple[int, float]] = []  # (samples received so far, time) after each slice
+        self.encoding: set = set()
+        self.q: asyncio.Queue = asyncio.Queue()
+        self.task = asyncio.create_task(self._send())
+
+    def _avail(self, end_sample: int) -> float:
+        """When the audio of the given sample had been received."""
+        i = bisect.bisect_left([s for s, _ in self.fed], end_sample)
+        return self.fed[min(i, len(self.fed) - 1)][1]
+
+    async def add(self, turn, sl: np.ndarray, last: bool) -> None:
+        if self.task.done():
+            self.task.result()
+        r = self.r
+        self.mark_fed(len(sl))
+        frames, audio, stg = await on_gpu(r.stream_chunk, turn, sl, last)
+        self.compute_s += stg["total"]
+        if len(frames):
+            await self.push(frames, audio, turn.emitted - len(frames), stg)
+
+    def mark_fed(self, n_samples: int) -> None:
+        self.fed.append(((self.fed[-1][0] if self.fed else 0) + n_samples, time.perf_counter() - self.t0))
+
+    async def push(self, frames, audio, start: int, stg: dict | None) -> None:
+        """Encode one chunk of frames on the CPU thread and queue it for sending."""
+        if self.task.done():
+            self.task.result()
+        r = self.r
+        end = start + len(frames)
+        self.frames += len(frames)
+        path = self.out_dir / f"c{self.n:04d}.mp4"
+        fut = asyncio.get_running_loop().run_in_executor(ENC, r.encode_fmp4_chunk, frames, audio, path, True)
+        self.encoding.add(fut)
+        fut.add_done_callback(self.encoding.discard)
+        await self.q.put(({"type": "chunk", "index": self.n, "frames": int(len(frames)), "fps": r.fps,
+                           "start_frame": int(start), "compute_s": stg["total"] if stg else None, "stages": stg,
+                           "available_at_s": self._avail(min(end * ditto_core.HOP, self.fed[-1][0])),
+                           "frames_ready_at_s": time.perf_counter() - self.t0}, fut, path))
+        self.n += 1
+
+    async def _send(self) -> None:
+        while (item := await self.q.get()) is not None:
+            meta, fut, path = item
+            enc = await asyncio.shield(fut)
+            ready = time.perf_counter() - self.t0
+            meta.update(encode_s=enc, ready_at_s=ready, latency_s=ready - meta["available_at_s"],
+                        since_request_s=time.perf_counter() - self.t_req)
+            self.out.json(meta)
+            self.out.video(path.read_bytes())
+            path.unlink(missing_ok=True)
+
+    async def finish(self) -> None:
+        await self.q.put(None)
+        await self.task
+
+    def cancel(self) -> None:
+        if self.task.done():
+            if not self.task.cancelled():
+                self.task.exception()
+        else:
+            self.task.cancel()
+        t = asyncio.get_running_loop().create_task(self._cleanup(list(self.encoding)))
+        _background.add(t)
+        t.add_done_callback(_background.discard)
+
+    async def _cleanup(self, encoding: list) -> None:
+        await asyncio.gather(*encoding, return_exceptions=True)
+        shutil.rmtree(self.out_dir, ignore_errors=True)
+
+
+class StreamReq(GenOpts):
+    realtime: bool = True
+    engine: str = "threaded"  # "threaded" = Ditto's own 6-thread pipeline (fastest); "stepwise" = per-stage timing
+
+
+async def run_stream(req: StreamReq, out: Frames, who: str) -> None:
+    sender = None
+    try:
+        audio_path, image_path, ratio = resolve_audio(req.audio), resolve_image(req.image), resolve_face_ratio(req.face_crop)
+        r = runner
+        async with gpu_lock:
+            opts = configure(req)
+            t_req = time.perf_counter()
+            image, face = await asyncio.get_running_loop().run_in_executor(None, face_cropped, image_path, ratio)
+            audio = r.load_audio(audio_path)
+            if req.engine not in ("threaded", "stepwise"):
+                raise HTTPException(400, "engine must be threaded or stepwise")
+            threaded = req.engine == "threaded"
+            if threaded:
+                turn = await on_gpu(ditto_core.ThreadedTurn, r, image, opts["size"], live_seed=audio_path.name)
+                prep = turn.prepare_s
+            else:
+                turn, prep = await on_gpu(r.prepare, image, opts["size"], live_seed=audio_path.name)
+            slices = r.split_slices(audio)
+            out.json({"type": "start", "chunks": len(slices), "prepare_s": prep, "chunk_seconds": r.slice_seconds,
+                      "fps": r.fps, "audio_s": len(audio) / r.sr, "realtime": req.realtime, "face": face,
+                      "engine": req.engine, **opts})
+            sender = ChunkSender(out, r, t_req)
+            dur = len(audio) / r.sr
+            if threaded:
+                await stream_threaded(turn, slices, sender, req.realtime)
+                wall = time.perf_counter() - sender.t0
+                end = {"type": "end", "compute_total_s": wall, "rtf": wall / dur, "fps": sender.frames / wall, "wall_s": wall}
+            else:
+                arrived = 0
+                for k, sl in enumerate(slices):
+                    arrived += len(sl)
+                    if req.realtime:  # a slice is "available" once its audio has arrived at 1x speed
+                        wait = sender.t0 + arrived / r.sr - time.perf_counter()
+                        if wait > 0:
+                            await asyncio.sleep(wait)
+                    await sender.add(turn, sl, k == len(slices) - 1)
+                end = {"type": "end", "compute_total_s": sender.compute_s, "rtf": sender.compute_s / dur,
+                       "fps": sender.frames / sender.compute_s, "wall_s": time.perf_counter() - sender.t0}
+            await sender.finish()
+            out.json(end)
+            log(f"stream done for {who} ({req.engine}): {sender.n} chunks, {dur:.1f} s audio, RTF {end['rtf']:.2f}")
+    except asyncio.CancelledError:
+        log(f"stream closed by {who} after {sender.n if sender else 0} chunks")
+        raise
+    except Exception as e:
+        log(f"stream error for {who}: {type(e).__name__}: {e}")
+        out.json({"type": "error", "message": f"{type(e).__name__}: {getattr(e, 'detail', None) or e}"})
+    finally:
+        if sender:
+            sender.cancel()
+
+
+async def stream_threaded(turn, slices, sender: ChunkSender, realtime: bool) -> None:
+    """Feed audio into Ditto's threaded pipeline while taking frames out in chunks of slice_frames.
+    With realtime, rtf/compute are wall-clock (the pipeline waits for audio), so they read >= 1."""
+    loop = asyncio.get_running_loop()
+    r = sender.r
+
+    async def feed():
+        arrived = 0
+        for k, sl in enumerate(slices):
+            arrived += len(sl)
+            if realtime:
+                wait = sender.t0 + arrived / r.sr - time.perf_counter()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+            sender.mark_fed(len(sl))  # before feeding, so any frame finds its audio's arrival time
+            await loop.run_in_executor(GPU, turn.feed, sl, k == len(slices) - 1)
+
+    feeder = asyncio.create_task(feed())
+    fr, au, start = [], [], 0  # frames collected for the next chunk
+
+    async def flush():
+        nonlocal fr, au, start
+        if fr:
+            await sender.push(np.concatenate(fr), np.concatenate(au), start, None)
+            start += sum(len(x) for x in fr)
+            fr, au = [], []
+
+    try:
+        while True:  # wait in short steps so a failed feeder is noticed; send whole chunks of slice_frames
+            need = r.slice_frames - sum(len(x) for x in fr)
+            frames, audio, _ = await loop.run_in_executor(TAKE, turn.take, need, 0.5)
+            if frames is not None:
+                fr.append(frames)
+                au.append(audio)
+                if len(frames) == need:
+                    await flush()
+                continue
+            if turn.done or (feeder.done() and turn.ended and turn.emitted >= turn.n_frames):
+                break
+            if feeder.done() and feeder.exception():
+                raise feeder.exception()
+        await flush()
+        await feeder
+        await loop.run_in_executor(TAKE, turn.finish)
+    except BaseException:
+        feeder.cancel()
+        await asyncio.shield(loop.run_in_executor(TAKE, turn.abort))
+        raise
+
+
+@app.post("/api/stream")
+async def stream(req: StreamReq, request: Request):
+    who = request.client.host if request.client else "?"
+    log(f"stream request from {who}: {req.model_dump()}")
+    out = Frames()
+    task = asyncio.create_task(run_stream(req, out, who))
+    task.add_done_callback(lambda _: out.q.put_nowait(None))
+
+    async def body():
+        try:
+            while (item := await out.q.get()) is not None:
+                yield item
+        finally:
+            task.cancel()
+
+    return StreamingResponse(body(), media_type="application/octet-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+app.mount("/outputs", StaticFiles(directory=BENCH / "outputs"), name="outputs")
+app.mount("/runtime", StaticFiles(directory=RUNTIME), name="runtime")
+
+
+def main():
+    global runner, server_cfg
+    load_env(BENCH / ".env")
+    env = os.environ.get
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=int(env("DITTO_UI_PORT", "8075")))
+    ap.add_argument("--scheme", choices=["http", "https"], default=env("DITTO_UI_SCHEME") or None,
+                    help="default: https if DITTO_UI_SSL_CERT/KEY are set, else http")
+    ap.add_argument("--backend", default="pytorch", choices=list(ditto_core.BACKENDS))
+    ap.add_argument("--device", default=None)
+    ap.add_argument("--overlap", type=int, default=70, help="chunk = 80 - overlap frames (fixed per server)")
+    ap.add_argument("--no_warmup", action="store_true")
+    args = ap.parse_args()
+    cert, key = env("DITTO_UI_SSL_CERT", ""), env("DITTO_UI_SSL_KEY", "")
+    scheme = args.scheme or ("https" if cert and key else "http")
+    if scheme == "https" and not (cert and key and Path(cert).is_file() and Path(key).is_file()):
+        sys.exit("https needs readable DITTO_UI_SSL_CERT and DITTO_UI_SSL_KEY (bench/.env); or use --scheme http")
+
+    runner = DittoRunner(backend=args.backend, device=args.device, overlap=args.overlap)
+    t = time.perf_counter()
+    if not args.no_warmup:  # first MPS/cuDNN calls are slow; warm every path once
+        warm = runner.load_audio(ditto_core.ROOT / "example/audio.wav")[: runner.sr * 2]
+        turn, _ = runner.prepare(UI_IMAGE)
+        sl = runner.split_slices(warm)
+        for k, s in enumerate(sl):
+            f, a, _ = runner.stream_chunk(turn, s, last=k == len(sl) - 1)
+            if len(f):
+                runner.encode_fmp4_chunk(f, a, RUNTIME / "warm.mp4")
+        runner.ns_steps = 10
+        runner.generate_full(runner.prepare(UI_IMAGE, online=False)[0], warm[: runner.sr])
+        runner.ns_steps = 50
+        print(f"warmup done at {time.perf_counter() - t:.0f}s", flush=True)
+    server_cfg = {"backend": args.backend, "device": runner.device, "gpu": devutil.device_name(runner.device),
+                  "steps_choices": list(STEPS), "ns_steps_choices": list(NS_STEPS), "sizes": list(SIZES),
+                  "chunk_frames": runner.slice_frames, "chunk_seconds": runner.slice_seconds, "fps": runner.fps,
+                  "load_s": runner.load_seconds, "warmup_s": time.perf_counter() - t}
+    print(f"ready: {server_cfg}", flush=True)
+    host = env("DITTO_UI_DOMAIN") or ("localhost" if scheme == "http" else "<host>")
+    print(f"URL: {scheme}://{host}:{args.port}/", flush=True)
+    ssl = {"ssl_certfile": cert, "ssl_keyfile": key} if scheme == "https" else {}
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info", timeout_keep_alive=330, **ssl)
+
+
+if __name__ == "__main__":
+    main()

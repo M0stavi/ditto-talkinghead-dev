@@ -20,7 +20,7 @@ class Decoder:
             self.model.infer()
             pred = self.model.buffer["output"][0].copy()
         elif self.model_type == 'pytorch':
-            with torch.no_grad(), torch.autocast(device_type=self.device[:4], dtype=torch.float16, enabled=True):
+            with torch.no_grad(), torch.autocast(device_type="cuda" if self.device.startswith("cuda") else "cpu", dtype=torch.float16, enabled=self.device.startswith("cuda")):  # [Mac patch] fp16 autocast only on NVIDIA; MPS runs fp32
                 pred = self.model(torch.from_numpy(feature).to(self.device)).float().cpu().numpy()
         else:
             raise ValueError(f"Unsupported model type: {self.model_type}")

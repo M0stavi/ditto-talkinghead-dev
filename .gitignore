@@ -38,3 +38,11 @@ prepare_data
 
 !example/audio.wav
 !example/image.png
+
+# bench: inputs are tracked, generated files are not
+!bench/avatars/*.jpeg
+!bench/audio/*.wav
+bench/outputs/
+bench/runtime/
+bench/.env
+logs/

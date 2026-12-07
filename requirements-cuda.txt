@@ -1,0 +1,15 @@
+# Ditto on NVIDIA (RTX 4090 etc.), Python 3.10, CUDA 12.x. Start from upstream environment.yaml
+# (torch 2.5.1 cu121, tensorrt 8.6.1, cuda-python, polygraphy), then add:
+# mediapipe 0.10.21 needs numpy < 2; without these pins pip pulls a newer OpenCV that wants numpy 2
+# (same pins as requirements-mac.txt). environment.yaml ships numpy 2.0.1, which this downgrades on purpose.
+numpy==1.26.4
+opencv-contrib-python==4.10.0.84
+onnxruntime-gpu==1.20.1
+mediapipe==0.10.21
+soundfile
+# bench + web UI
+fastapi
+uvicorn
+python-multipart
+psutil
+nvidia-ml-py

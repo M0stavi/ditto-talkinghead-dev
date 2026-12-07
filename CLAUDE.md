@@ -1,0 +1,68 @@
+# CLAUDE.md
+
+Ditto (audio-driven talking head) with a benchmark and a live web UI, LeapTalk-style (`../leapTalkGit/bench` is the
+model for `bench/`). Goal: decide whether Ditto can drive a Bangla voice bot in real time (target RTF 0.2–0.3).
+Developed on a Mac (M5 Pro, PyTorch + MPS, quality testing); speed numbers come from the RTX 4090 (CUDA + TensorRT).
+Details: `BENCHMARK.md` (bench, UI, results), `docs/MAC_SETUP.md` (Mac env and the core patches).
+
+## Rules
+- Branch `dev`. **Do not commit**: stage changes (`git add`) only. The user commits and pushes.
+- **One GPU job at a time.** Never start a benchmark, parity test or UI server while another one is running.
+  - Mac: wrap GPU jobs in `python3 /Users/reve/Desktop/officeProjects/videoBot/MoDA/emotion_output/_work/locked_run.py <cmd>`
+    (`bench/run_all.sh` does this itself).
+  - 4090: the GPU is shared with Triton containers. Check `nvidia-smi` first; `bench/run_all.sh` pauses the containers
+    named in `CONTAINERS` and unpauses them on exit. Paused containers still hold their GPU memory.
+- Mac: don't set `PYTORCH_MPS_HIGH_WATERMARK_RATIO` (no forcing the MPS memory limit).
+- The user prefers to run long jobs by hand: give the command, run it only when asked. Stop UI servers you started.
+- Don't animate photos of real public figures; use `bench/avatars/` or photos the user provides.
+- Keep the edits in `core/` minimal and behaviour-neutral on CUDA (see the patch table in `docs/MAC_SETUP.md`).
+  After touching `core/` or `bench/ditto_core.py`, run the parity test.
+
+## Environment
+- Mac: `/opt/homebrew/Caskroom/miniforge/base/envs/ditto/bin/python` (env `ditto`, `requirements-mac.txt`).
+  `checkpoints/` = symlinks to `../ditto-talkinghead/checkpoints/{ditto_cfg,ditto_pytorch}` (gitignored).
+- 4090: `ENV_NAME=ditto bash scripts/setup_4090.sh` (conda env from `environment.yaml` + `requirements-cuda.txt`,
+  weights, TensorRT engine check/build), then `conda activate ditto`. If it built engines:
+  `export DITTO_TRT_DIR=ditto_trt_custom`.
+- Pins that matter: `mediapipe==0.10.21` needs `numpy==1.26.4` and OpenCV 4.10; TensorRT 8.6.1.
+- `ffmpeg` must be on PATH (fMP4 chunks for the UI, saved videos).
+
+## Commands
+```bash
+python bench/tests/test_parity.py --seconds 3 [--backend trt]   # must print PARITY OK
+bash bench/check_4090.sh                                          # 4090: GPU/packages, parity pt+trt, 1-clip smoke
+python bench/bench.py --tag <tag> --backend pytorch|trt [--steps 10 --overlap 70 --size 1920 --liveliness c3 --max_clips 1]
+CONTAINERS="<triton containers>" bash bench/run_all.sh           # config matrix (4090 matrix picked via nvidia-smi)
+python bench/make_report.py [tag]                                 # tables to paste into BENCHMARK.md
+python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https settings in bench/.env
+```
+
+## Code map
+- `bench/ditto_core.py`
+  - `DittoRunner`: Ditto's components driven stage by stage with timing (hubert → lmdm → stitch → warp → decode → putback).
+    `stream_chunk` = online path, `generate_full` = offline path. Same interface as LeapTalk's `LeapTalkRunner`.
+  - `ThreadedTurn`: Ditto's own threaded `StreamSDK` with frames tapped to a queue (fastest; default UI engine).
+  - `BACKENDS`: `pytorch` → `ditto_pytorch` + `v0.4_hubert_cfg_pytorch.pkl`; `trt` → `ditto_trt_Ampere_Plus`
+    (or `DITTO_TRT_DIR`) + `v0.4_hubert_cfg_trt_online.pkl`.
+- `bench/liveliness.py`: optional "c3" liveliness (speech-linked blinks, head multipliers, lip ×, lip relax). Off by default.
+- `bench/devutil.py`: device pick (`DITTO_DEVICE`, else cuda → mps → cpu), sync, memory/NVML monitor (GPU index 0).
+- `bench/bench.py`: modes nonstream, stream, stream_threaded, realtime, realtime_serial, realtime_threaded →
+  `bench/results/<tag>.json` (committed), videos in `bench/outputs/<tag>/` (gitignored).
+- `bench/ui_server.py` + `bench/ui/index.html`: FastAPI UI, Benchmark tab + Generate tab (stream / non-stream / mic echo).
+
+## Ditto facts worth knowing
+- Online settings: 10 DDIM steps, overlap 70 → a chunk is 80 − 70 = 10 frames = 0.4 s at 25 fps.
+  Offline: 50 steps, overlap 10, whole-clip smoothing.
+- The first LMDM window only sets the reference motion (d0), so frames start after about 2 chunks of audio (TTFA includes it).
+- HuBERT: 6480-sample window every 3200 samples, chunksize (3, 5, 2); `inference.run` prepends 3×640 zero samples.
+- TensorRT: steps, overlap and output size are all runtime choices (the DDIM loop is Python; size only affects paste-back).
+  The warp's 3-D grid_sample plugin is serialized into the engine; `ditto_core` also preloads
+  `checkpoints/ditto_onnx/libgrid_sample_3d_plugin.so` (or `DITTO_TRT_PLUGIN`).
+- The TensorRT LMDM noise comes from `np.random`, the PyTorch one from torch; `seed_everything` seeds both.
+- Mac: the warp's 3-D `grid_sample` has no MPS kernel and falls back to the CPU (~64 % of the time, RTF ≈ 13–14).
+  Mac numbers are reference only.
+
+## Status (2026-12-07)
+- Mac: parity OK, baseline `bench/results/mac_s10_o70.json`, UI tested (quality judged there).
+- 4090: code prepared but not yet run. Next: `setup_4090.sh` → `check_4090.sh` → UI with `--backend trt` →
+  `run_all.sh` → fill the 4090 section of `BENCHMARK.md`.

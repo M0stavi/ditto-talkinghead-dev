@@ -21,6 +21,9 @@ class LMDM:
 
         self.model, self.model_type = load_model(model_path, device=device, **kwargs)
         self.device = device
+        if self.model_type == "pytorch":
+            # [Mac patch] the LMDM module keeps its own device (default 'cuda') for noise tensors
+            self.model.device = device
 
         self.motion_feat_dim = kwargs.get("motion_feat_dim", 265)
         self.audio_feat_dim = kwargs.get("audio_feat_dim", 1024+35)

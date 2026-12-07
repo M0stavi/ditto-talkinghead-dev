@@ -106,6 +106,9 @@ def _set_eye_blink_idx(N, blink_n=15, open_n=-1):
     OPEN_MIN = 60
     OPEN_MAX = 100
 
+    if open_n == "seq":  # [liveliness_test] delta_eye_arr is a per-frame eye sequence: play it once, then hold its last frame
+        return [min(i, blink_n - 1) for i in range(N)]
+
     idx = [0] * N
     if isinstance(open_n, int):
         if open_n < 0:  # no blink

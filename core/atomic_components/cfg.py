@@ -8,6 +8,33 @@ def load_pkl(pkl):
         return pickle.load(f)
     
 
+def _pick_device():
+    # [Mac patch] the shipped cfg pickles hard-code "cuda".
+    # DITTO_DEVICE env var wins; otherwise cuda -> mps (Apple GPU) -> cpu.
+    env = os.environ.get("DITTO_DEVICE")
+    if env:
+        return env
+    import torch
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+def _replace_device(obj, device):
+    # [Mac patch] walk the cfg and swap every "device": "cuda" for the picked device
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "device" and v == "cuda":
+                obj[k] = device
+            else:
+                _replace_device(v, device)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            _replace_device(v, device)
+
+
 def parse_cfg(cfg_pkl, data_root, replace_cfg=None):
 
     def _check_path(p):
@@ -17,6 +44,11 @@ def parse_cfg(cfg_pkl, data_root, replace_cfg=None):
             return os.path.join(data_root, p)
 
     cfg = load_pkl(cfg_pkl)
+
+    _device = _pick_device()
+    if _device != "cuda":
+        _replace_device(cfg, _device)
+        print(f"[Mac patch] running on device: {_device}")
 
     # ---
     # replace cfg for debug
