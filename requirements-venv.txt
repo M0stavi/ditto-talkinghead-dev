@@ -8,10 +8,13 @@ torch==2.5.1+cu121
 torchvision==0.20.1+cu121
 torchaudio==2.5.1+cu121
 numpy==1.26.4   # pinned here too (mediapipe needs < 2), so pip never pulls numpy 2 first
-# TensorRT 8.6.1 (the shipped engines need exactly this version) and its Python helpers
-tensorrt==8.6.1
-tensorrt-bindings==8.6.1
+# TensorRT 8.6.1 (the shipped engines need exactly this version) and its Python helpers.
+# Only the two real wheels here: tensorrt-libs (libnvinfer) and tensorrt-bindings (module tensorrt_bindings).
+# The `tensorrt==8.6.1` wrapper (gives `import tensorrt`) is a source package whose install step runs a nested
+# `python -m pip`, which fails under pip's build isolation ("No module named pip"); setup_4090.sh installs it
+# separately with --no-build-isolation, after these.
 tensorrt-libs==8.6.1
+tensorrt-bindings==8.6.1
 cuda-python==12.6.2.post1
 polygraphy
 colored

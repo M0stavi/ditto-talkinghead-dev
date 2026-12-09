@@ -33,8 +33,11 @@ case "$ENV_TOOL" in
     [ -x "$VENV_DIR/bin/python" ] || "$PY" -m venv "$VENV_DIR"
     # shellcheck disable=SC1091
     source "$VENV_DIR/bin/activate"
-    pip install -q --upgrade pip wheel
+    pip install -q --upgrade pip wheel setuptools
     pip install -q -r requirements-venv.txt
+    # TensorRT's `tensorrt` wrapper: its install step calls `python -m pip`, which build isolation hides, so build it
+    # in the venv itself. Its nested installs of tensorrt_libs/bindings are no-ops (already installed above).
+    pip install -q --no-build-isolation tensorrt==8.6.1
     ;;
   *) echo "ENV_TOOL must be conda or venv (got: $ENV_TOOL)" >&2; exit 2 ;;
 esac
