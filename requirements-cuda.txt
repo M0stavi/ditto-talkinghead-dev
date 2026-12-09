@@ -4,7 +4,7 @@
 # (same pins as requirements-mac.txt). environment.yaml ships numpy 2.0.1, which this downgrades on purpose.
 numpy==1.26.4
 opencv-contrib-python==4.10.0.84
-onnxruntime-gpu==1.20.1
+onnxruntime-gpu==1.20.2
 mediapipe==0.10.21
 soundfile
 # bench + web UI
