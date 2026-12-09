@@ -10,7 +10,8 @@
 # checkpoints/ditto_trt_custom (then export DITTO_TRT_DIR=ditto_trt_custom).
 #   conda: environment.yaml + requirements-cuda.txt
 #   venv:  requirements-venv.txt (same packages from pip) + requirements-cuda.txt; VENV_DIR overrides the location.
-#          Activate later with: source ~/venvs/ditto/bin/activate
+#          Also installs cuDNN 8.9 for TensorRT 8.6 into $VENV_DIR/cudnn8 (torch keeps its cuDNN 9) and adds it to
+#          LD_LIBRARY_PATH in bin/activate. Activate later with: source ~/venvs/ditto/bin/activate
 set -eu
 cd "$(dirname "$0")/.."
 ENV_NAME=${ENV_NAME:-ditto}
@@ -38,6 +39,23 @@ case "$ENV_TOOL" in
     # TensorRT's `tensorrt` wrapper: its install step calls `python -m pip`, which build isolation hides, so build it
     # in the venv itself. Its nested installs of tensorrt_libs/bindings are no-ops (already installed above).
     pip install -q --no-build-isolation tensorrt==8.6.1
+    # TensorRT 8.6's libnvinfer_plugin.so.8 is linked against cuDNN 8 (libcudnn.so.8), but torch 2.5.1 and
+    # onnxruntime-gpu 1.20 need cuDNN 9 under the same pip name. So cuDNN 8.9 goes into its own folder (different
+    # .so names, no clash) and onto LD_LIBRARY_PATH, together with torch's cuBLAS 12 (also needed by the plugin lib).
+    CUDNN8_DIR="$VENV_DIR/cudnn8"
+    if [ ! -e "$CUDNN8_DIR/nvidia/cudnn/lib/libcudnn.so.8" ]; then
+      pip install -q --no-deps --target "$CUDNN8_DIR" nvidia-cudnn-cu12==8.9.7.29
+    fi
+    SITE=$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+    TRT_LD="$CUDNN8_DIR/nvidia/cudnn/lib:$SITE/nvidia/cublas/lib"
+    if ! grep -q "ditto: cuDNN 8 for TensorRT" "$VENV_DIR/bin/activate"; then
+      {
+        echo ""
+        echo "# ditto: cuDNN 8 for TensorRT 8.6 (added by scripts/setup_4090.sh)"
+        echo "export LD_LIBRARY_PATH=\"$TRT_LD\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\""
+      } >> "$VENV_DIR/bin/activate"
+    fi
+    export LD_LIBRARY_PATH="$TRT_LD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     ;;
   *) echo "ENV_TOOL must be conda or venv (got: $ENV_TOOL)" >&2; exit 2 ;;
 esac

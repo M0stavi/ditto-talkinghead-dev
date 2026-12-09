@@ -26,7 +26,8 @@ Details: `BENCHMARK.md` (bench, UI, results), `docs/MAC_SETUP.md` (Mac env and t
   `export DITTO_TRT_DIR=ditto_trt_custom`.
   Without conda (our server has none, and no sudo): `ENV_TOOL=venv ENV_NAME=ditto bash scripts/setup_4090.sh`
   → venv `~/venvs/ditto` from `requirements-venv.txt` (same packages via pip; torch cu121 wheels bring CUDA/cuDNN),
-  then `source ~/venvs/ditto/bin/activate`.
+  then `source ~/venvs/ditto/bin/activate`. TensorRT 8.6 needs cuDNN 8 while torch/onnxruntime need cuDNN 9: setup puts
+  cuDNN 8.9 in `~/venvs/ditto/cudnn8` and adds it to `LD_LIBRARY_PATH` in `bin/activate` (always activate the venv first).
 - Our server has an RTX 4090 (GPU 0) and a Tesla T4 (GPU 1), shared with Triton and other services:
   `export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0`. Start the UI with `--host 127.0.0.1` and use an SSH tunnel.
 - Pins that matter: `mediapipe==0.10.21` needs `numpy==1.26.4` and OpenCV 4.10; TensorRT 8.6.1.
