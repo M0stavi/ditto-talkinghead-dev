@@ -2,23 +2,45 @@
 # One-time setup of this repo on the RTX 4090 server (Linux, CUDA 12.x driver). Safe to re-run: every step is skipped
 # when its result already exists.
 #
-#   ENV_NAME=ditto bash scripts/setup_4090.sh
+#   ENV_NAME=ditto bash scripts/setup_4090.sh                  # conda env (needs conda)
+#   ENV_TOOL=venv ENV_NAME=ditto bash scripts/setup_4090.sh    # plain Python 3.10 venv in ~/venvs/ditto (no conda, no sudo)
 #
-# Steps: conda env from environment.yaml (+ requirements-cuda.txt) -> weights from Hugging Face -> check that the
-# shipped TensorRT engines (ditto_trt_Ampere_Plus, TensorRT 8.6.1, Ampere and newer) load; if they don't, build
-# engines for this GPU from the ONNX models into checkpoints/ditto_trt_custom (then export DITTO_TRT_DIR=ditto_trt_custom).
+# Steps: Python env -> weights from Hugging Face -> check that the shipped TensorRT engines (ditto_trt_Ampere_Plus,
+# TensorRT 8.6.1, Ampere and newer) load; if they don't, build engines for this GPU from the ONNX models into
+# checkpoints/ditto_trt_custom (then export DITTO_TRT_DIR=ditto_trt_custom).
+#   conda: environment.yaml + requirements-cuda.txt
+#   venv:  requirements-venv.txt (same packages from pip) + requirements-cuda.txt; VENV_DIR overrides the location.
+#          Activate later with: source ~/venvs/ditto/bin/activate
 set -eu
 cd "$(dirname "$0")/.."
 ENV_NAME=${ENV_NAME:-ditto}
+ENV_TOOL=${ENV_TOOL:-conda}
 
-if ! conda env list | awk '{print $1}' | grep -qx "$ENV_NAME"; then
-  conda env create -n "$ENV_NAME" -f environment.yaml
-fi
-# shellcheck disable=SC1091
-source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate "$ENV_NAME"
+case "$ENV_TOOL" in
+  conda)
+    if ! conda env list | awk '{print $1}' | grep -qx "$ENV_NAME"; then
+      conda env create -n "$ENV_NAME" -f environment.yaml
+    fi
+    # shellcheck disable=SC1091
+    source "$(conda info --base)/etc/profile.d/conda.sh"
+    conda activate "$ENV_NAME"
+    ;;
+  venv)
+    VENV_DIR=${VENV_DIR:-$HOME/venvs/$ENV_NAME}
+    PY=${PYTHON:-python3.10}
+    command -v "$PY" >/dev/null || PY=python3
+    "$PY" -c 'import sys; assert sys.version_info[:2] == (3, 10), f"need Python 3.10, got {sys.version.split()[0]}"'
+    [ -x "$VENV_DIR/bin/python" ] || "$PY" -m venv "$VENV_DIR"
+    # shellcheck disable=SC1091
+    source "$VENV_DIR/bin/activate"
+    pip install -q --upgrade pip wheel
+    pip install -q -r requirements-venv.txt
+    ;;
+  *) echo "ENV_TOOL must be conda or venv (got: $ENV_TOOL)" >&2; exit 2 ;;
+esac
 pip install -q -r requirements-cuda.txt
-command -v ffmpeg >/dev/null || echo "WARNING: ffmpeg not on PATH (needed for videos): conda install -c conda-forge ffmpeg"
+command -v ffmpeg >/dev/null || echo "WARNING: ffmpeg not on PATH (needed for videos): conda install -c conda-forge ffmpeg, or apt install ffmpeg"
+python -c "import torch, tensorrt; print('torch', torch.__version__, '| CUDA available:', torch.cuda.is_available(), '| TensorRT', tensorrt.__version__)"
 
 pip install -q "huggingface_hub[cli]"
 mkdir -p checkpoints

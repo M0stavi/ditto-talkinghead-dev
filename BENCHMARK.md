@@ -101,8 +101,11 @@ Stream compute per chunk with frames (median) and share of total stream time:
 ## RTX 4090 (to run)
 
 ```bash
-# 1. once: conda env (environment.yaml + requirements-cuda.txt), weights, TensorRT engine check / build
-ENV_NAME=ditto bash scripts/setup_4090.sh
+# 1. once: Python env, weights, TensorRT engine check / build
+ENV_NAME=ditto bash scripts/setup_4090.sh                  # conda (environment.yaml + requirements-cuda.txt)
+ENV_TOOL=venv ENV_NAME=ditto bash scripts/setup_4090.sh    # or, without conda: venv in ~/venvs/ditto (requirements-venv.txt)
+#    every session: conda activate ditto  |  source ~/venvs/ditto/bin/activate
+#    server with several GPUs: export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<index of the 4090>
 #    if it had to build engines: export DITTO_TRT_DIR=ditto_trt_custom
 
 # 2. checks (~3 min): GPU + packages, parity for PyTorch and TensorRT, one-clip TensorRT smoke run

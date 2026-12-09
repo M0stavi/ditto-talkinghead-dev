@@ -24,7 +24,13 @@ Details: `BENCHMARK.md` (bench, UI, results), `docs/MAC_SETUP.md` (Mac env and t
 - 4090: `ENV_NAME=ditto bash scripts/setup_4090.sh` (conda env from `environment.yaml` + `requirements-cuda.txt`,
   weights, TensorRT engine check/build), then `conda activate ditto`. If it built engines:
   `export DITTO_TRT_DIR=ditto_trt_custom`.
+  Without conda (our server has none, and no sudo): `ENV_TOOL=venv ENV_NAME=ditto bash scripts/setup_4090.sh`
+  → venv `~/venvs/ditto` from `requirements-venv.txt` (same packages via pip; torch cu121 wheels bring CUDA/cuDNN),
+  then `source ~/venvs/ditto/bin/activate`.
+- Our server has an RTX 4090 (GPU 0) and a Tesla T4 (GPU 1), shared with Triton and other services:
+  `export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0`. Start the UI with `--host 127.0.0.1` and use an SSH tunnel.
 - Pins that matter: `mediapipe==0.10.21` needs `numpy==1.26.4` and OpenCV 4.10; TensorRT 8.6.1.
+  Keep `requirements-venv.txt` in step with `environment.yaml` when either changes.
 - `ffmpeg` must be on PATH (fMP4 chunks for the UI, saved videos).
 
 ## Commands

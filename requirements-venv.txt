@@ -1,0 +1,44 @@
+# Ditto on NVIDIA without conda: plain Python 3.10 venv (used by ENV_TOOL=venv bash scripts/setup_4090.sh).
+# Same packages as environment.yaml, from pip instead of conda. Install requirements-cuda.txt after this file.
+--extra-index-url https://download.pytorch.org/whl/cu121
+--extra-index-url https://pypi.nvidia.com
+# torch from the cu121 wheels; they bring their own CUDA 12.1 runtime, cuBLAS and cuDNN 9 (the driver is enough).
+# environment.yaml's nvidia-cublas/cudnn/cuda-runtime pins are left out: they clash with torch's own exact pins.
+torch==2.5.1+cu121
+torchvision==0.20.1+cu121
+torchaudio==2.5.1+cu121
+numpy==1.26.4   # pinned here too (mediapipe needs < 2), so pip never pulls numpy 2 first
+# TensorRT 8.6.1 (the shipped engines need exactly this version) and its Python helpers
+tensorrt==8.6.1
+tensorrt-bindings==8.6.1
+tensorrt-libs==8.6.1
+cuda-python==12.6.2.post1
+polygraphy
+colored
+# the rest of environment.yaml's pip section
+audioread==3.0.1
+cffi==1.17.1
+cython==3.0.11
+decorator==5.1.1
+filetype==1.2.0
+imageio==2.36.1
+imageio-ffmpeg==0.5.1
+joblib==1.4.2
+lazy-loader==0.4
+librosa==0.10.2.post1
+llvmlite==0.43.0
+msgpack==1.1.0
+numba==0.60.0
+opencv-python-headless==4.10.0.84
+packaging==24.2
+platformdirs==4.3.6
+pooch==1.8.2
+pycparser==2.22
+scikit-image==0.25.0
+scikit-learn==1.6.0
+scipy==1.15.0
+soundfile==0.13.0
+soxr==0.5.0.post1
+threadpoolctl==3.5.0
+tifffile==2024.12.12
+tqdm==4.67.1
