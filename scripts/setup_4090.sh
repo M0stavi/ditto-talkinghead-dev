@@ -73,22 +73,56 @@ done
 
 set +e
 python - <<'PY'
+# Exit 0: all shipped engines load. 3: some failed only because the GPU ran out of memory (the engines are fine,
+# nothing to build). 1: some failed for another reason (TensorRT/GPU mismatch) -> build engines for this GPU.
 import ctypes, glob, os, sys
 import tensorrt as trt
+from cuda import cudart
 plugin = "checkpoints/ditto_onnx/libgrid_sample_3d_plugin.so"  # warp's 3-D grid_sample (bench/ditto_core loads it too)
 if os.path.isfile(plugin):
     ctypes.CDLL(plugin, mode=ctypes.RTLD_GLOBAL)
-ok, bad = 0, []
-logger = trt.Logger(trt.Logger.ERROR)
+
+
+class Logger(trt.ILogger):  # keeps the error messages, to tell "out of memory" from "incompatible"
+    def __init__(self):
+        trt.ILogger.__init__(self)
+        self.msgs = []
+
+    def log(self, severity, msg):
+        if severity in (trt.ILogger.Severity.INTERNAL_ERROR, trt.ILogger.Severity.ERROR):
+            self.msgs.append(msg)
+            print(f"[TRT] {msg}", file=sys.stderr)
+
+
+err, free, total = cudart.cudaMemGetInfo()
+if err == cudart.cudaError_t.cudaSuccess:
+    print(f"GPU memory free: {free / 2**30:.1f} of {total / 2**30:.1f} GiB "
+          f"(CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', 'unset')})")
+logger = Logger()
+ok, oom, bad = 0, [], []
 for f in sorted(glob.glob("checkpoints/ditto_trt_Ampere_Plus/*.engine")):
+    logger.msgs.clear()
     with open(f, "rb") as fh, trt.Runtime(logger) as rt:
-        (ok := ok + 1) if rt.deserialize_cuda_engine(fh.read()) else bad.append(f)
-print(f"TensorRT {trt.__version__}: {ok} shipped engines load, {len(bad)} fail {bad}")
-sys.exit(1 if bad or not ok else 0)
+        engine = rt.deserialize_cuda_engine(fh.read())
+        if engine is not None:
+            ok += 1
+            del engine
+        elif any("out of memory" in m.lower() or "outofmemory" in m.lower() for m in logger.msgs):
+            oom.append(os.path.basename(f))
+        else:
+            bad.append(os.path.basename(f))
+print(f"TensorRT {trt.__version__}: {ok} shipped engines load, {len(oom)} out of GPU memory {oom}, "
+      f"{len(bad)} incompatible {bad}")
+sys.exit(1 if bad or not (ok or oom) else 3 if oom else 0)
 PY
 status=$?
 set -e
-if [ $status -ne 0 ]; then
+if [ $status -eq 3 ]; then
+  echo "The shipped engines are fine, but the GPU ran out of memory while loading them, so nothing is built."
+  echo "Free GPU memory (see nvidia-smi; on a multi-GPU server select the 4090 with CUDA_VISIBLE_DEVICES), then re-run"
+  echo "this script, or go straight to: bash bench/check_4090.sh"
+  exit 3
+elif [ $status -ne 0 ]; then
   echo "Shipped engines don't load here; building engines for this GPU (takes a while)..."
   python scripts/cvt_onnx_to_trt.py --onnx_dir checkpoints/ditto_onnx --trt_dir checkpoints/ditto_trt_custom
   echo "Built. Use them with: export DITTO_TRT_DIR=ditto_trt_custom"
