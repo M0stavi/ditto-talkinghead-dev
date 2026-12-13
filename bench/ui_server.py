@@ -45,7 +45,9 @@ for d in (RUNTIME, UPLOADS, CROPS):
 app = FastAPI()
 
 GPU = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpu")
-ENC = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="enc")
+# fMP4 encoding: ~0.3 s of mostly ffmpeg/x264 start-up per 0.4 s chunk, so one worker barely keeps up and the player
+# stalls. Several workers encode chunks in parallel; ChunkSender still sends them in order.
+ENC = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="enc")
 TAKE = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="take")  # threaded engine output
 gpu_lock = asyncio.Lock()
 runner: DittoRunner | None = None
@@ -279,7 +281,7 @@ class Frames:
 
 
 class ChunkSender:
-    """GPU makes the next chunk while a CPU thread encodes this one; then sends JSON meta + fMP4 bytes.
+    """GPU makes the next chunks while CPU threads encode earlier ones (in parallel); sends JSON meta + fMP4 bytes in order.
     Ditto's output lags its input, so some audio slices return no frames (nothing is sent for those)."""
 
     def __init__(self, out: Frames, r: DittoRunner, t_req: float):
