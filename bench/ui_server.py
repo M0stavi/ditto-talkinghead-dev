@@ -390,7 +390,9 @@ async def run_stream(req: StreamReq, out: Frames, who: str) -> None:
             if threaded:
                 await stream_threaded(turn, slices, sender, req.realtime)
                 wall = time.perf_counter() - sender.t0
-                end = {"type": "end", "compute_total_s": wall, "rtf": wall / dur, "fps": sender.frames / wall, "wall_s": wall}
+                # threaded stages overlap, so only wall time exists; with a real-time feed it includes waiting for audio
+                end = {"type": "end", "compute_total_s": wall, "rtf": wall / dur, "fps": sender.frames / wall, "wall_s": wall,
+                       "compute_rtf": None if req.realtime else wall / dur}
             else:
                 arrived = 0
                 for k, sl in enumerate(slices):
@@ -401,7 +403,10 @@ async def run_stream(req: StreamReq, out: Frames, who: str) -> None:
                             await asyncio.sleep(wait)
                     await sender.add(turn, sl, k == len(slices) - 1)
                 end = {"type": "end", "compute_total_s": sender.compute_s, "rtf": sender.compute_s / dur,
-                       "fps": sender.frames / sender.compute_s, "wall_s": time.perf_counter() - sender.t0}
+                       "fps": sender.frames / sender.compute_s, "wall_s": time.perf_counter() - sender.t0,
+                       "compute_rtf": sender.compute_s / dur}  # stepwise: summed stage times, no waiting
+            end.update(realtime=req.realtime, engine=req.engine, audio_s=dur, wall_rtf=end["wall_s"] / dur,
+                       tail_s=end["wall_s"] - dur)  # tail = last frame this long after the last audio arrived
             await sender.finish()
             out.json(end)
             log(f"stream done for {who} ({req.engine}): {sender.n} chunks, {dur:.1f} s audio, RTF {end['rtf']:.2f}")

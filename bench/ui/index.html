@@ -102,7 +102,7 @@ p.note{color:var(--mut);margin:10px 0 0;font-size:12.5px}
       <div class="hidden" id="liveOpts"><label>Eye strength (0.5 suits avatars 1–3)</label><input type="number" id="eyeScale" min="0.1" max="2" step="0.1" value="0.5"></div>
       <div class="row"><div><label>Lip motion ×</label><input type="number" id="lip" min="0.5" max="2" step="0.1" value="1.0"></div>
         <div><label>Relax smile (0–1; for closed-lip smiling photos)</label><input type="number" id="relax" min="0" max="1" step="0.1" value="0"></div></div>
-      <div class="chk" id="rtWrap"><input type="checkbox" id="rt" checked><span>Feed audio at real-time speed (simulates live TTS)</span></div>
+      <div class="chk" id="rtWrap"><input type="checkbox" id="rt" checked><span>Feed audio at real-time speed (simulates live TTS). Untick to measure pure compute speed (RTF).</span></div>
       <button class="go" id="go">Generate</button>
       <div class="status" id="status"></div>
     </div>
@@ -297,10 +297,18 @@ async function runNonStream(){
     $('#status').textContent=`Done: ${d.frames} frames at ${d.width}×${d.height}, 25 fps, ${d.ns_steps} steps.`+faceNote(d.face)}
   catch(e){report('non-stream failed: '+e.message);$('#status').textContent=`Error: ${e.message}.`+(e instanceof TypeError?' '+NET_HINT:'')}finally{$('#go').disabled=false}}
 
+// RTF tiles. Real-time feed: audio arrives at 1x, so wall / audio is always >= 1 and is not speed; show it under its own
+// name, plus the compute RTF (stepwise: summed stage times; threaded: only measurable without the real-time feed).
+function rtfTiles(e,realtime){
+  if(!realtime)return {'RTF (compute)':e?f3(e.compute_rtf??e.rtf):'…'};
+  return {'Wall ÷ audio (≥ 1 in real time)':e?f3(e.wall_rtf??e.rtf):'…',
+    'RTF (compute)':!e?'…':e.compute_rtf!=null?f3(e.compute_rtf):'n/a: untick real-time feed',
+    'Last frame after audio end':e&&e.tail_s!=null?f3(e.tail_s)+' s':'…'}}
+
 function runStream(){
   $('#go').disabled=true;$('#chunkLog').innerHTML=CHUNK_HEAD;live({});
   let startInfo=null,meta0=null,firstPlay=null,n=0,lat=[];
-  const upd=e=>{if(!startInfo)return;live({'TTFA frames':meta0?f3(meta0.frames_ready_at_s)+' s':'…','TTFA A/V (server)':meta0?f3(meta0.ready_at_s)+' s':'…','First frame on screen':firstPlay!=null?f3(firstPlay)+' s':'…','Chunks with frames':`${n} (of ${startInfo.chunks} audio chunks)`,'Latency p50':lat.length?ms(med(lat)):'–','RTF':e?f3(e.rtf):'…','Gen FPS':e?f1(e.fps):'…'})};
+  const upd=e=>{if(!startInfo)return;live({'TTFA frames':meta0?f3(meta0.frames_ready_at_s)+' s':'…','TTFA A/V (server)':meta0?f3(meta0.ready_at_s)+' s':'…','First frame on screen':firstPlay!=null?f3(firstPlay)+' s':'…','Chunks with frames':`${n} (of ${startInfo.chunks} audio chunks)`,'Latency p50':lat.length?ms(med(lat)):'–',...rtfTiles(e,startInfo.realtime),'Gen FPS':e?f1(e.fps):'…'})};
   try{playStream($('#aSel').value,$('#rt').checked,{
       onStart:m=>{startInfo=m;$('#status').textContent=`Streaming (${m.engine}) ${m.chunks} audio chunks of ${m.chunk_seconds} s, ${m.steps} steps (${m.realtime?'real-time audio feed':'as fast as possible'})…`+faceNote(m.face);upd()},
       onChunk:m=>{if(!meta0)meta0=m;n++;lat.push(m.latency_s);logChunk(m);upd()},
@@ -322,7 +330,9 @@ async function toggleEcho(){
   const say=t=>{if(echo===E)$('#status').textContent=t};
   const upd=()=>{if(echo===E)live({'Replies':E.replies,'Last sentence':E.last.secs!=null?f1(E.last.secs)+' s':'–','Pause used':E.last.pause!=null?f1(E.last.pause)+' s':'–',
     'Pause end → avatar starts':E.last.start!=null?f3(E.last.start)+' s':'–','Speech end → avatar starts':E.last.start!=null?f3(E.last.start+E.last.pause)+' s':'–',
-    'Chunk latency p50':E.lat.length?ms(med(E.lat)):'–','RTF (last)':E.last.rtf!=null?f3(E.last.rtf):'–'})};
+    'Chunk latency p50':E.lat.length?ms(med(E.lat)):'–',
+    'RTF (last, compute)':E.last.rtf!=null?f3(E.last.rtf):E.last.wall!=null?'n/a: untick real-time feed':'–',
+    'Wall ÷ audio (last)':E.last.wall!=null?f3(E.last.wall):'–'})};
   let V={},noise=0.003;
   const listen=()=>{V={speaking:false,pre:[],preN:0,utt:[],uttN:0,score:0,sil:0};E.busy=false;say('Listening… speak a sentence, then pause.')};
   E.stop=msg=>{if(echo!==E)return;$('#status').textContent=msg;echo=null;E.stopped=true;clearInterval(E.timer);clearTimeout(E.fallback);
@@ -339,7 +349,7 @@ async function toggleEcho(){
     try{E.ws=playStream(up.id,$('#rt').checked,{
       onPlaying:()=>{E.last.start=(performance.now()-tEnd)/1000;say('Avatar is speaking…');upd()},
       onChunk:m=>{E.lat.push(m.latency_s);logChunk(m);upd()},
-      onEnd:m=>{E.last.rtf=m.rtf;upd();E.fallback=setTimeout(next,(up.secs+5)*1000)},  // in case 'ended' never fires
+      onEnd:m=>{E.last.rtf=m.compute_rtf;E.last.wall=m.wall_rtf??m.rtf;upd();E.fallback=setTimeout(next,(up.secs+5)*1000)},  // in case 'ended' never fires
       onEnded:next,
       onError:msg=>{say('Error: '+msg);setTimeout(next,1500)}})}
     catch(e){E.stop(e.message)}
