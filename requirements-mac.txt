@@ -5,6 +5,7 @@ numpy==1.26.4
 scipy==1.13.1
 onnxruntime==1.23.2
 mediapipe==0.10.21
+einops==0.8.0   # used by the LMDM model (core/models/modules/lmdm_modules); missing from upstream environment.yaml
 opencv-python==4.10.0.84
 opencv-contrib-python==4.10.0.84
 librosa==0.10.2.post1

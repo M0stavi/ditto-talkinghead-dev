@@ -483,6 +483,9 @@ def _load_trt_plugins() -> None:
     """The warp network's 3-D grid_sample is a TensorRT plugin (shipped next to the ONNX models). Engines built
     with scripts/cvt_onnx_to_trt.py need it registered before they are deserialized; loading it is harmless otherwise."""
     import ctypes
+
+    import tensorrt  # noqa: F401  first: with pip's TensorRT, libnvinfer.so.8 (which the plugin links) is only found
+    #                  once `import tensorrt` has loaded it from the tensorrt_libs package
     for p in (os.environ.get("DITTO_TRT_PLUGIN"), CKPT / "ditto_onnx" / "libgrid_sample_3d_plugin.so"):
         if p and Path(p).is_file():
             ctypes.CDLL(str(p), mode=ctypes.RTLD_GLOBAL)

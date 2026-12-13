@@ -6,6 +6,7 @@ numpy==1.26.4
 opencv-contrib-python==4.10.0.84
 onnxruntime-gpu==1.20.2
 mediapipe==0.10.21
+einops==0.8.0   # used by the LMDM model (core/models/modules/lmdm_modules); missing from upstream environment.yaml
 soundfile
 # bench + web UI
 fastapi
