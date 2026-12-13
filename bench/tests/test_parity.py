@@ -88,7 +88,10 @@ def main():
         off.__dict__.update({k: getattr(r.sdk, k) for k in ("default_kwargs", "avatar_registrar", "condition_handler",
                                                             "audio2motion", "motion_stitch", "warp_f3d", "decode_f3d",
                                                             "putback", "wav2feat")})
-        up = upstream(off, args.image, audio, {"emo": 4}, False)
+        # explicit offline settings: the TensorRT cfg (v0.4_hubert_cfg_trt_online.pkl) defaults to the online ones
+        # (10 steps / overlap 70), which generate_full does not use; the PyTorch cfg's defaults are already 50 / 10
+        up = upstream(off, args.image, audio, {"emo": 4, "online_mode": False, "overlap_v2": r.ns_overlap,
+                                               "sampling_timesteps": r.ns_steps}, False)
         turn, _ = r.prepare(args.image, online=False, n_frames=n_f)
         f, _ = r.generate_full(turn, audio)
         ok &= compare("nonstream", up, f)
