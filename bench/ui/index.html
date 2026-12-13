@@ -102,8 +102,8 @@ p.note{color:var(--mut);margin:10px 0 0;font-size:12.5px}
       <div class="hidden" id="liveOpts"><label>Eye strength (0.5 suits avatars 1–3)</label><input type="number" id="eyeScale" min="0.1" max="2" step="0.1" value="0.5"></div>
       <div class="row"><div><label>Lip motion ×</label><input type="number" id="lip" min="0.5" max="2" step="0.1" value="1.0"></div>
         <div><label>Relax smile (0–1; for closed-lip smiling photos)</label><input type="number" id="relax" min="0" max="1" step="0.1" value="0"></div></div>
-      <div id="bufWrap"><label>Playback buffer: wait for this much extra video before playing, and again after a stall (smoother, but starts later)</label>
-      <div class="seg" id="bufSel"><button data-v="0">0 s</button><button class="on" data-v="0.4">0.4 s</button><button data-v="0.8">0.8 s</button></div></div>
+      <div id="bufWrap"><label>Playback buffer: wait for this much extra video before playing (smoother, but starts later). Auto: 0.4 s, +0.4 s after each stall (max 2 s)</label>
+      <div class="seg" id="bufSel"><button data-v="0">0 s</button><button data-v="0.4">0.4 s</button><button data-v="0.8">0.8 s</button><button class="on" data-v="-1">Auto</button></div></div>
       <div class="chk" id="rtWrap"><input type="checkbox" id="rt" checked><span>Feed audio at real-time speed (simulates live TTS). Untick to measure pure compute speed (RTF).</span></div>
       <button class="go" id="go">Generate</button>
       <div class="status" id="status"></div>
@@ -162,7 +162,7 @@ async function xfetch(url,opts={}){
   catch(e){if(opts.signal&&opts.signal.aborted)throw e;report(`${url}: ${e.message}, retrying`);await new Promise(r=>setTimeout(r,300));return await fetch(url,opts)}}
 
 // ---------------- generate
-let PLAY_BUF=0.4, ENGINE='threaded', MODE='stream', SIZE=1920, STEPS=10, NS_STEPS=50, imageId='default', rec=null, echo=null;
+let PLAY_BUF=-1, ENGINE='threaded', MODE='stream', SIZE=1920, STEPS=10, NS_STEPS=50, imageId='default', rec=null, echo=null;
 const OPTS=()=>({size:SIZE,steps:STEPS,ns_steps:NS_STEPS,face_crop:FACE(),liveliness:$('#live').checked,eye_scale:+$('#eyeScale').value||0.5,lip:+$('#lip').value||1,relax:+$('#relax').value||0});
 const goLabel=()=>MODE==='echo'?(echo?'■ Stop echo':'● Start echo'):'Generate';
 const seg=(sel,key,set)=>document.querySelectorAll(sel+' button').forEach(b=>b.onclick=()=>{set(b.dataset[key]);document.querySelectorAll(sel+' button').forEach(x=>x.classList.toggle('on',x===b))});
@@ -246,15 +246,15 @@ $('#recBtn').onclick=async()=>{
 
 // ---------------- MSE player for per-chunk fragmented MP4
 const MIME='video/mp4; codecs="avc1.64001e, mp4a.40.2"';
-function makePlayer(v){
+function makePlayer(v,onStall){
   if(!window.MediaSource||!MediaSource.isTypeSupported(MIME))throw new Error('MediaSource not supported in this browser');
   const ms=new MediaSource();v.src=URL.createObjectURL(ms);
   v.play().catch(()=>{});v.pause();  // play() inside the click unlocks later programmatic play (Safari); then hold
-  let sb=null,q=[],ts=0,ended=false,started=false;const buf=PLAY_BUF;
+  let sb=null,q=[],ts=0,ended=false,started=false;const auto=PLAY_BUF<0;let buf=auto?0.4:PLAY_BUF,stalls=0;
   // playout buffer: start (and resume after a stall) only once `buf` seconds beyond the play position are buffered
   const ahead=()=>v.buffered.length?v.buffered.end(v.buffered.length-1)-v.currentTime:0;
   const kick=()=>{if(v.paused&&(ended||ahead()>=buf+0.39)){started=true;v.play().catch(()=>{})}};  // +0.39: the chunk now playing
-  v.onwaiting=()=>{if(started&&!ended&&buf>0)v.pause()};  // stalled: hold until the buffer refills
+  v.onwaiting=()=>{if(!started||ended)return;stalls++;if(auto)buf=Math.min(buf+0.4,2);if(buf>0)v.pause();onStall&&onStall(stalls,buf)};  // stalled: hold until the buffer refills (auto: a bigger one)
   const pump=()=>{if(!sb||sb.updating||ms.readyState!=='open')return;const s=q.shift();
     if(s){sb.timestampOffset=s.ts;sb.appendBuffer(s.bytes);return}
     if(ended)try{ms.endOfStream()}catch(_){}};
@@ -269,11 +269,13 @@ let vHooks={};
 $('#out').addEventListener('playing',()=>{const f=vHooks.playing;vHooks.playing=null;f&&f()});
 $('#out').addEventListener('ended',()=>{const f=vHooks.ended;vHooks.ended=null;f&&f()});
 function playStream(audio,realtime,h={}){  // stream a clip through /api/stream into the player; returns {close()}
-  const v=$('#out');v.poster=FACE()!=null&&cropUrl?cropUrl:$('#iPrev').src;const player=makePlayer(v),tReq=performance.now();let meta=null,closed=false;
+  const v=$('#out');v.poster=FACE()!=null&&cropUrl?cropUrl:$('#iPrev').src;const player=makePlayer(v,(n,b)=>h.onStall&&h.onStall(n,b)),tReq=performance.now();let meta=null,closed=false,tFirst=null,vidS=0,need=0;
   vHooks={playing:()=>h.onPlaying&&h.onPlaying((performance.now()-tReq)/1000),ended:()=>h.onEnded&&h.onEnded()};
   const ctl=new AbortController(),fail=msg=>{if(closed)return;closed=true;report('stream failed: '+msg);h.onError&&h.onError(msg)};
   const handle=(kind,payload)=>{  // kind 1 = fMP4 chunk for the last 'chunk' message, 0 = JSON message
-    if(kind===1){player.push(payload,meta.frames/meta.fps);return}
+    if(kind===1){const d=meta.frames/meta.fps,t=performance.now()/1000;if(tFirst==null)tFirst=t;
+      need=Math.max(need,t-tFirst-vidS);vidS+=d;h.onNeed&&h.onNeed(need);  // chunk later than its play time if started at the first chunk
+      player.push(payload,d);return}
     const m=JSON.parse(new TextDecoder().decode(payload));
     if(m.type==='start')h.onStart&&h.onStart(m);
     else if(m.type==='chunk'){meta=m;h.onChunk&&h.onChunk(m)}
@@ -314,13 +316,14 @@ function rtfTiles(e,realtime){
 
 function runStream(){
   $('#go').disabled=true;$('#chunkLog').innerHTML=CHUNK_HEAD;live({});
-  let startInfo=null,meta0=null,firstPlay=null,n=0,lat=[];
-  const upd=e=>{if(!startInfo)return;live({'TTFA frames':meta0?f3(meta0.frames_ready_at_s)+' s':'…','TTFA A/V (server)':meta0?f3(meta0.ready_at_s)+' s':'…','First frame on screen':firstPlay!=null?f3(firstPlay)+' s':'…','Chunks with frames':`${n} (of ${startInfo.chunks} audio chunks)`,'Latency p50':lat.length?ms(med(lat)):'–',...rtfTiles(e,startInfo.realtime),'Gen FPS':e?f1(e.fps):'…'})};
+  let startInfo=null,meta0=null,firstPlay=null,n=0,lat=[],stalls=0,need=0,lastEnd=null;
+  const upd=e=>{if(!startInfo)return;live({'TTFA frames':meta0?f3(meta0.frames_ready_at_s)+' s':'…','TTFA A/V (server)':meta0?f3(meta0.ready_at_s)+' s':'…','First frame on screen':firstPlay!=null?f3(firstPlay)+' s':'…','Chunks with frames':`${n} (of ${startInfo.chunks} audio chunks)`,'Latency p50':lat.length?ms(med(lat)):'–','Latency max':lat.length?ms(Math.max(...lat)):'–','Playback stalls':String(stalls),'Buffer needed for no stalls':f3(need)+' s',...rtfTiles(e,startInfo.realtime),'Gen FPS':e?f1(e.fps):'…'})};
   try{playStream($('#aSel').value,$('#rt').checked,{
       onStart:m=>{startInfo=m;$('#status').textContent=`Streaming (${m.engine}) ${m.chunks} audio chunks of ${m.chunk_seconds} s, ${m.steps} steps (${m.realtime?'real-time audio feed':'as fast as possible'})…`+faceNote(m.face);upd()},
       onChunk:m=>{if(!meta0)meta0=m;n++;lat.push(m.latency_s);logChunk(m);upd()},
       onPlaying:t=>{firstPlay=t;upd()},
-      onEnd:m=>{upd(m);$('#status').textContent=`Done. Wall ${f3(m.wall_s)} s.`;$('#go').disabled=false},
+      onStall:k=>{stalls=k;upd(lastEnd)},onNeed:x=>{need=x},
+      onEnd:m=>{lastEnd=m;upd(m);$('#status').textContent=`Done. Wall ${f3(m.wall_s)} s.`;$('#go').disabled=false},
       onError:msg=>{$('#status').textContent='Error: '+msg;$('#go').disabled=false}});
     $('#status').textContent='Preparing reference image…'}
   catch(e){$('#status').textContent=e.message;$('#go').disabled=false}
