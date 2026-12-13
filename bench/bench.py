@@ -139,7 +139,7 @@ def run_threaded(r: DittoRunner, image, audio, size=None, realtime=False, tmpdir
     lat = [ready[i] - min((starts[i] + counts[i]) * HOP, len(audio)) / r.sr for i in range(len(ready))]
     out.update({"chunks": len(slices), "chunks_with_frames": len(ready), "ttfa_s": ready[0], "ttfa_frames_s": frames_ready[0],
                 "first_chunk_latency_s": lat[0], "chunk_latency_p50_s": pct(lat, 0.5), "chunk_latency_p95_s": pct(lat, 0.95),
-                "chunk_latency_max_s": max(lat), "compute_p50_s": float("nan"), "encode_p50_s": pct(encode, 0.5),
+                "chunk_latency_max_s": max(lat), "compute_p50_s": None, "encode_p50_s": pct(encode, 0.5),
                 "stalls": stalls, "stall_total_s": stall_total})
     return out
 

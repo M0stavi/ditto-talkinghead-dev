@@ -229,7 +229,7 @@
         "chunk_latency_p50_s": 2.473633924534079,
         "chunk_latency_p95_s": 2.6647555179789197,
         "chunk_latency_max_s": 2.7220854910556227,
-        "compute_p50_s": NaN,
+        "compute_p50_s": null,
         "encode_p50_s": 0.3897647819831036,
         "stalls": 3,
         "stall_total_s": 0.25301066199317557
@@ -333,7 +333,7 @@
         "chunk_latency_p50_s": 2.537290074955672,
         "chunk_latency_p95_s": 2.7028656325861813,
         "chunk_latency_max_s": 2.7940648529678587,
-        "compute_p50_s": NaN,
+        "compute_p50_s": null,
         "encode_p50_s": 0.41451802593655884,
         "stalls": 4,
         "stall_total_s": 0.28507048699538995
@@ -437,7 +437,7 @@
         "chunk_latency_p50_s": 2.4990867374930534,
         "chunk_latency_p95_s": 2.5491440329980106,
         "chunk_latency_max_s": 2.551787871052511,
-        "compute_p50_s": NaN,
+        "compute_p50_s": null,
         "encode_p50_s": 0.4152145230327733,
         "stalls": 1,
         "stall_total_s": 0.007553823012858452
@@ -541,7 +541,7 @@
         "chunk_latency_p50_s": 2.51739017048385,
         "chunk_latency_p95_s": 2.58580649684649,
         "chunk_latency_max_s": 2.595654313033447,
-        "compute_p50_s": NaN,
+        "compute_p50_s": null,
         "encode_p50_s": 0.40578983002342284,
         "stalls": 2,
         "stall_total_s": 0.07404143107123673
@@ -645,7 +645,7 @@
         "chunk_latency_p50_s": 2.4583774025086313,
         "chunk_latency_p95_s": 2.641472221771255,
         "chunk_latency_max_s": 2.693841505004093,
-        "compute_p50_s": NaN,
+        "compute_p50_s": null,
         "encode_p50_s": 0.3962190810125321,
         "stalls": 2,
         "stall_total_s": 0.21616414396557992
@@ -749,7 +749,7 @@
         "chunk_latency_p50_s": 2.488218472455628,
         "chunk_latency_p95_s": 2.5883058125828393,
         "chunk_latency_max_s": 2.612157488008961,
-        "compute_p50_s": NaN,
+        "compute_p50_s": null,
         "encode_p50_s": 0.37898563651833683,
         "stalls": 2,
         "stall_total_s": 0.12028640108183009
@@ -853,7 +853,7 @@
         "chunk_latency_p50_s": 2.486791236908175,
         "chunk_latency_p95_s": 2.5406607035407793,
         "chunk_latency_max_s": 2.542879005963914,
-        "compute_p50_s": NaN,
+        "compute_p50_s": null,
         "encode_p50_s": 0.37796837592031807,
         "stalls": 2,
         "stall_total_s": 0.08473608097992802

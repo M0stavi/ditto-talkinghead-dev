@@ -187,7 +187,9 @@ def info():
 
 @app.get("/api/results")
 def results():
-    return JSONResponse([json.loads(f.read_text()) for f in sorted((BENCH / "results").glob("*.json"))])
+    # NaN/Infinity (older result files) are not valid JSON for the browser: read them as null
+    return JSONResponse([json.loads(f.read_text(), parse_constant=lambda _: None)
+                         for f in sorted((BENCH / "results").glob("*.json"))])
 
 
 @app.get("/media/bench_audio/{i}")
