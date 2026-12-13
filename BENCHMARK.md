@@ -98,7 +98,70 @@ Stream compute per chunk with frames (median) and share of total stream time:
   in TensorRT (plugin), so the balance there will be very different.
 - Fewer LMDM steps barely help on the Mac (5 steps: RTF 13.4 vs 13.8 on the first clip), since LMDM is only ~9 %.
 
-## RTX 4090 (to run)
+## Results: RTX 4090 (TensorRT, shared server)
+
+Run on 2026-12-13 with `bench/run_all.sh` (7 Bangla clips, 44 s of audio, 2 repeats). The GPU was **shared**: Triton
+and other services held ~16 GB and kept running (nothing paused), so these are realistic, not best-case, numbers.
+
+| Tag | Config | Device | Stream RTF | Stream FPS | Threaded RTF | Non-stream RTF | Peak mem | Load | Warmup |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| g4090_pt_s10_o70 | pytorch/cuda · 10 steps · chunk 10f (0.40s) · photo | NVIDIA GeForce RTX 4090 | 2.952 | 8.5 | 2.527 | 2.705 | 4.7 GB | 21 s | 26 s |
+| g4090_trt_s10_o60 | trt/cuda · 10 steps · chunk 20f (0.80s) · photo | NVIDIA GeForce RTX 4090 | 0.812 | 30.8 | 0.623 | 0.858 | 2.7 GB | 4 s | 9 s |
+| g4090_trt_s10_o70 | trt/cuda · 10 steps · chunk 10f (0.40s) · photo | NVIDIA GeForce RTX 4090 | 0.905 | 27.6 | 0.634 | 1.024 | 2.7 GB | 4 s | 8 s |
+| g4090_trt_s10_o70_512 | trt/cuda · 10 steps · chunk 10f (0.40s) · max 512 | NVIDIA GeForce RTX 4090 | 0.860 | 29.1 | 0.623 | 0.855 | 2.7 GB | 4 s | 8 s |
+| g4090_trt_s10_o70_c3 | trt/cuda · 10 steps · chunk 10f (0.40s) · photo + c3 | NVIDIA GeForce RTX 4090 | 0.862 | 29.0 | 0.628 | 0.847 | 2.7 GB | 4 s | 8 s |
+| g4090_trt_s5_o70 | trt/cuda · 5 steps · chunk 10f (0.40s) · photo | NVIDIA GeForce RTX 4090 | 0.833 | 30.0 | 0.631 | 0.865 | 2.8 GB | 4 s | 8 s |
+
+Real-time feed (audio at 1x). Threaded = Ditto's own pipeline; stepwise = DittoRunner stage by stage.
+
+| Tag | Engine | TTFA frames | TTFA A/V | Chunk latency p50 / p95 | Stalls (total wait) | fMP4 encode |
+|---|---|---:|---:|---:|---:|---:|
+| g4090_pt_s10_o70 | threaded | 2.72 s | 3.09 s | 7550 ms / 13289 ms | 105 (62.6 s) | 395 ms |
+| g4090_pt_s10_o70 | stepwise, pipelined encode | 2.86 s | 3.26 s | 9014 ms / 16551 ms | 92 (95.5 s) | 392 ms |
+| g4090_pt_s10_o70 | stepwise, serial encode | 2.60 s | 3.00 s | 10726 ms / 22582 ms | 92 (128.6 s) | 389 ms |
+| g4090_trt_s10_o60 | threaded | 2.91 s | 3.29 s | 2488 ms / 2703 ms | 16 (1.0 s) | 396 ms |
+| g4090_trt_s10_o60 | stepwise, pipelined encode | 3.07 s | 3.46 s | 2690 ms / 2881 ms | 20 (7.8 s) | 390 ms |
+| g4090_trt_s10_o60 | stepwise, serial encode | 3.13 s | 3.50 s | 3322 ms / 4413 ms | 37 (16.9 s) | 390 ms |
+| g4090_trt_s10_o70 | threaded | 1.49 s | 1.86 s | 1488 ms / 1640 ms | 17 (0.5 s) | 366 ms |
+| g4090_trt_s10_o70 | stepwise, pipelined encode | 1.57 s | 1.93 s | 1855 ms / 3939 ms | 71 (9.6 s) | 345 ms |
+| g4090_trt_s10_o70 | stepwise, serial encode | 1.60 s | 1.90 s | 3532 ms / 6893 ms | 92 (34.0 s) | 338 ms |
+| g4090_trt_s10_o70_512 | threaded | 1.48 s | 1.83 s | 1451 ms / 1559 ms | 25 (0.9 s) | 349 ms |
+| g4090_trt_s10_o70_512 | stepwise, pipelined encode | 1.58 s | 1.92 s | 1729 ms / 2271 ms | 67 (7.3 s) | 337 ms |
+| g4090_trt_s10_o70_512 | stepwise, serial encode | 1.57 s | 1.93 s | 3102 ms / 6215 ms | 92 (30.6 s) | 330 ms |
+| g4090_trt_s10_o70_c3 | threaded | 1.49 s | 1.86 s | 1481 ms / 1596 ms | 18 (0.7 s) | 371 ms |
+| g4090_trt_s10_o70_c3 | stepwise, pipelined encode | 1.57 s | 1.91 s | 1764 ms / 2295 ms | 79 (8.2 s) | 347 ms |
+| g4090_trt_s10_o70_c3 | stepwise, serial encode | 1.57 s | 1.92 s | 3508 ms / 6645 ms | 92 (33.8 s) | 343 ms |
+| g4090_trt_s5_o70 | threaded | 1.48 s | 1.83 s | 1475 ms / 1573 ms | 22 (0.7 s) | 376 ms |
+| g4090_trt_s5_o70 | stepwise, pipelined encode | 1.55 s | 1.89 s | 1715 ms / 2060 ms | 60 (6.2 s) | 347 ms |
+| g4090_trt_s5_o70 | stepwise, serial encode | 1.58 s | 1.93 s | 3550 ms / 6351 ms | 92 (32.2 s) | 346 ms |
+
+Stream compute per chunk with frames (median) and share of total stream time:
+
+| Tag | hubert | lmdm | stitch | warp | decode | putback | Chunk total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| g4090_pt_s10_o70 | 23 ms (2%) | 553 ms (51%) | 14 ms (1%) | 179 ms (15%) | 268 ms (23%) | 78 ms (7%) | 1096 ms |
+| g4090_trt_s10_o60 | 22 ms (3%) | 44 ms (7%) | 28 ms (4%) | 177 ms (27%) | 221 ms (33%) | 155 ms (23%) | 643 ms |
+| g4090_trt_s10_o70 | 11 ms (3%) | 43 ms (13%) | 14 ms (4%) | 91 ms (25%) | 108 ms (31%) | 76 ms (21%) | 347 ms |
+| g4090_trt_s10_o70_512 | 11 ms (3%) | 43 ms (13%) | 14 ms (4%) | 87 ms (25%) | 108 ms (31%) | 73 ms (22%) | 342 ms |
+| g4090_trt_s10_o70_c3 | 11 ms (3%) | 42 ms (13%) | 13 ms (4%) | 86 ms (25%) | 107 ms (31%) | 76 ms (22%) | 343 ms |
+| g4090_trt_s5_o70 | 11 ms (4%) | 22 ms (7%) | 14 ms (4%) | 87 ms (27%) | 108 ms (33%) | 78 ms (24%) | 321 ms |
+
+- **Real time with margin, but not at the 0.2–0.3 target.** Threaded RTF (Ditto's own pipeline, the UI default) is
+  **0.62–0.63 in every TensorRT config**; PyTorch on the same GPU is 2.5 (not real time: LMDM alone is 553 ms a chunk).
+- **The image path is the bottleneck, not the motion model.** Per 0.4 s chunk: decode 108 ms + warp 87 ms run one after
+  another on the GPU, putback 76 ms on the CPU. 5 steps halves LMDM (43 → 22 ms) but leaves threaded RTF at 0.63.
+  Reaching 0.2–0.3 needs model work (lighter decoder / warp, int8 or fp8 engines, putback on the GPU) or an unshared GPU.
+- **Latency:** first audio + video **1.86 s** after the audio starts (frames at 1.49 s); about 0.8 s of that is
+  audio buffering (the first LMDM window only sets the reference motion), ~0.35 s the fMP4 encode.
+- **Keep 0.4 s chunks:** 0.8 s chunks don't raise throughput but almost double TTFA (3.29 s).
+- **512 px output** barely changes anything for the bench avatar (its photo is small already); it matters for large uploads.
+- **c3 liveliness is free** (same RTF and latency).
+- **Stalls:** threaded chunk latency varies by ~0.15 s (p50 1.49 s, p95 1.64 s), giving 16–25 tiny gaps (0.5–0.9 s in
+  total) with no playback buffer. The UI's 0.4 s / Auto buffer hides them. Stepwise has 0.8–0.9 s spikes on the shared
+  GPU (p95), hence 60–80 stalls: use the threaded engine for live use.
+- GPU memory: 2.7 GB (TensorRT), 4.7 GB (PyTorch).
+
+## RTX 4090: how to run
 
 ```bash
 # 1. once: Python env, weights, TensorRT engine check / build
@@ -112,7 +175,7 @@ ENV_TOOL=venv ENV_NAME=ditto bash scripts/setup_4090.sh    # or, without conda: 
 bash bench/check_4090.sh
 
 # 3. full matrix (TensorRT: 10 / 5 steps, 0.4 / 0.8 s chunks, max 512, c3 liveliness; PyTorch reference)
-CONTAINERS="<triton containers to pause>" bash bench/run_all.sh
+mkdir -p logs && nohup bash bench/run_all.sh > logs/run_all.out 2>&1 &   # ~60 min; CONTAINERS="<names>" pauses them (needs docker rights)
 python bench/make_report.py > /tmp/report.md     # paste into this file
 
 # 4. UI (https; settings in bench/.env)

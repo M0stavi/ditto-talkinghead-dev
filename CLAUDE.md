@@ -69,7 +69,8 @@ python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https
 - Mac: the warp's 3-D `grid_sample` has no MPS kernel and falls back to the CPU (~64 % of the time, RTF ≈ 13–14).
   Mac numbers are reference only.
 
-## Status (2026-12-07)
+## Status (2026-12-13)
 - Mac: parity OK, baseline `bench/results/mac_s10_o70.json`, UI tested (quality judged there).
-- 4090: code prepared but not yet run. Next: `setup_4090.sh` → `check_4090.sh` → UI with `--backend trt` →
-  `run_all.sh` → fill the 4090 section of `BENCHMARK.md`.
+- 4090 (shared server, venv): checks and parity OK; full matrix done (`bench/results/g4090_*.json`, BENCHMARK.md).
+  TensorRT threaded RTF 0.62–0.63 in every config (image path is the bottleneck), TTFA A/V 1.86 s; PyTorch RTF 2.5.
+  UI runs with `--backend trt`; next: public https UI (sttsapi.revesoft.com:8075).

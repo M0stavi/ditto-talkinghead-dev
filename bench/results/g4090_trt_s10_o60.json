@@ -1,0 +1,863 @@
+{
+  "tag": "g4090_trt_s10_o60",
+  "config": {
+    "backend": "trt",
+    "device": "cuda",
+    "steps": 10,
+    "overlap": 60,
+    "chunk_frames": 20,
+    "chunk_seconds": 0.8,
+    "ns_steps": 50,
+    "ns_overlap": 10,
+    "emo": 4,
+    "seed": 42,
+    "max_size": 1920,
+    "liveliness": null,
+    "fps": 25,
+    "resolution": "photo",
+    "image": "avatars/avatar3.jpeg",
+    "repeats": 2,
+    "dtype": "fp16 autocast"
+  },
+  "env": {
+    "device": "cuda",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "torch": "2.5.1+cu121",
+    "python": "3.10.12",
+    "platform": "Linux-5.15.0-204-generic-x86_64-with-glibc2.35",
+    "cuda": "12.1",
+    "idle_before": {
+      "util": 0,
+      "gpu_mem_gb": 16.27960205078125,
+      "rss_gb": 0.3801422119140625
+    }
+  },
+  "load_s": 3.744679576018825,
+  "warmup_s": 8.74003130896017,
+  "warmup_chunk_times_s": [
+    0.01690575003158301,
+    0.0730700819985941,
+    1.0158294549910352,
+    0.7643298349576071,
+    1.962912891060114
+  ],
+  "peak_mem_reserved_gb": 2.71612548828125,
+  "mem": {
+    "peak_allocated_gb": 0.0,
+    "peak_reserved_gb": 0.0,
+    "util_mean": 41.32235408089126,
+    "util_max": 89,
+    "gpu_mem_gb_max": 18.9957275390625,
+    "rss_gb_max": 2.548419952392578
+  },
+  "cpu_loadavg_1m_end": 2.640625,
+  "summary": {
+    "audio_total_s": 44.160000000000004,
+    "stream": {
+      "rtf": 0.8123010472537725,
+      "fps": 30.77676691975223,
+      "first_chunk_p50_s": 0.01619256497360766,
+      "first_frames_compute_p50_s": 0.7708139120368287,
+      "chunk_p50_s": 0.6434773645014502,
+      "chunk_p95_s": 1.8442031077691354,
+      "prepare_p50_s": 0.07677722105290741,
+      "stages_p50_s": {
+        "hubert": 0.021854409540537745,
+        "lmdm": 0.043662629555910826,
+        "stitch": 0.027869005920365453,
+        "warp": 0.1765383425517939,
+        "decode": 0.22121497453190386,
+        "putback": 0.1547816091333516
+      },
+      "stages_share": {
+        "hubert": 0.03457499874639149,
+        "lmdm": 0.07398538971282353,
+        "stitch": 0.04127820156986348,
+        "warp": 0.2693817841808061,
+        "decode": 0.33414800492076124,
+        "putback": 0.23297209019678505
+      }
+    },
+    "nonstream": {
+      "rtf": 0.8580378762404058,
+      "fps": 29.136242923844396,
+      "latency_mean_s": 5.412993230682332,
+      "stages_share": {
+        "hubert": 0.03259758188161452,
+        "lmdm": 0.1131003284891952,
+        "stitch": 0.03876270822149433,
+        "warp": 0.26616570416114405,
+        "decode": 0.3172901666482225,
+        "putback": 0.2188760120580647
+      }
+    },
+    "stream_threaded": {
+      "rtf": 0.623450463157549,
+      "fps": 40.09941683800204,
+      "first_frame_p50_s": 0.2655090495245531
+    },
+    "realtime": {
+      "ttfa_p50_s": 3.4643593869404867,
+      "ttfa_max_s": 3.5968210339779034,
+      "ttfa_frames_p50_s": 3.0728532960638404,
+      "first_chunk_latency_p50_s": 2.664359386940487,
+      "chunk_latency_p50_s": 2.689906037983019,
+      "chunk_latency_p95_s": 2.8812362763821144,
+      "encode_p50_s": 0.39008893503341824,
+      "stalls": 20,
+      "stall_total_s": 7.809538310137576
+    },
+    "realtime_serial": {
+      "ttfa_p50_s": 3.49877496692352,
+      "ttfa_max_s": 3.5846413979306817,
+      "ttfa_frames_p50_s": 3.1265877049881965,
+      "first_chunk_latency_p50_s": 2.69877496692352,
+      "chunk_latency_p50_s": 3.321571942954324,
+      "chunk_latency_p95_s": 4.413220019236673,
+      "encode_p50_s": 0.38966489996528253,
+      "stalls": 37,
+      "stall_total_s": 16.942188099236223
+    },
+    "realtime_threaded": {
+      "ttfa_p50_s": 3.291871086927131,
+      "ttfa_max_s": 3.3442340480396524,
+      "ttfa_frames_p50_s": 2.911541879060678,
+      "first_chunk_latency_p50_s": 2.491871086927131,
+      "chunk_latency_p50_s": 2.488218472455628,
+      "chunk_latency_p95_s": 2.7028656325861813,
+      "encode_p50_s": 0.3962190810125321,
+      "stalls": 16,
+      "stall_total_s": 1.0408630290999987
+    }
+  },
+  "rows": [
+    {
+      "audio": "female_0b317902.wav",
+      "path": "audio/female_0b317902.wav",
+      "duration_s": 5.84,
+      "nonstream": {
+        "total_s": 5.079871172958519,
+        "rtf": 0.8698409542737191,
+        "fps": 28.740886339243428,
+        "frames": 146,
+        "prepare_s": 0.00188840099144727,
+        "stages_s": {
+          "hubert": 0.17874238651711494,
+          "lmdm": 0.6574116264237091,
+          "stitch": 0.1844694942701608,
+          "warp": 1.3148616280523129,
+          "decode": 1.6043194815865718,
+          "putback": 1.0661072002840228
+        }
+      },
+      "stream": {
+        "gen_s": 4.872618451481685,
+        "rtf": 0.8343524745687817,
+        "fps": 29.963355730347356,
+        "frames": 146,
+        "chunks": 8,
+        "prepare_s": 0.07730538805481046,
+        "first_chunk_s": 0.01619256497360766,
+        "first_frames_compute_s": 0.7827229920076206,
+        "chunk_p50_s": 0.6617929540225305,
+        "chunk_p95_s": 1.4019239892659243,
+        "chunk_max_s": 1.4931281600147486,
+        "stages_p50_s": {
+          "hubert": 0.022194798511918634,
+          "lmdm": 0.04400209552841261,
+          "stitch": 0.029505953076295555,
+          "warp": 0.18584855197696015,
+          "decode": 0.22314356686547399,
+          "putback": 0.1586411548196338
+        },
+        "stages_total_s": {
+          "hubert": 0.16525353660108522,
+          "lmdm": 0.35421475453767926,
+          "stitch": 0.20923686889000237,
+          "warp": 1.323003521480132,
+          "decode": 1.618047735770233,
+          "putback": 1.1346217813552357
+        }
+      },
+      "stream_threaded": {
+        "wall_s": 3.69468900753418,
+        "rtf": 0.6326522273174966,
+        "fps": 39.5161811189732,
+        "frames": 146,
+        "first_frame_s": 0.2622416155063547
+      },
+      "realtime": {
+        "prepare_s": 0.09388865099754184,
+        "chunks": 8,
+        "chunks_with_frames": 6,
+        "ttfa_s": 3.5968210339779034,
+        "ttfa_frames_s": 3.178494957042858,
+        "first_chunk_latency_s": 2.7968210339779036,
+        "chunk_latency_p50_s": 2.664759444084484,
+        "chunk_latency_p95_s": 2.77379695198033,
+        "chunk_latency_max_s": 2.7968210339779036,
+        "compute_p50_s": 0.6933530520182103,
+        "encode_p50_s": 0.37631524895550683,
+        "stalls": 1,
+        "stall_total_s": 0.7765439470531419
+      },
+      "realtime_serial": {
+        "prepare_s": 0.07668372895568609,
+        "chunks": 8,
+        "chunks_with_frames": 6,
+        "ttfa_s": 3.49877496692352,
+        "ttfa_frames_s": 3.146364841959439,
+        "first_chunk_latency_s": 2.69877496692352,
+        "chunk_latency_p50_s": 3.192116109468043,
+        "chunk_latency_p95_s": 3.691459461003542,
+        "chunk_latency_max_s": 3.72578972900752,
+        "compute_p50_s": 0.6459928355179727,
+        "encode_p50_s": 0.3691344165126793,
+        "stalls": 5,
+        "stall_total_s": 2.067014762083999
+      },
+      "realtime_threaded": {
+        "prepare_s": 0.07394562708213925,
+        "wall_s": 7.628974886029027,
+        "frames": 146,
+        "first_frame_s": 2.552617323002778,
+        "chunks": 8,
+        "chunks_with_frames": 8,
+        "ttfa_s": 3.269074829062447,
+        "ttfa_frames_s": 2.912215113057755,
+        "first_chunk_latency_s": 2.469074829062447,
+        "chunk_latency_p50_s": 2.473633924534079,
+        "chunk_latency_p95_s": 2.6647555179789197,
+        "chunk_latency_max_s": 2.7220854910556227,
+        "compute_p50_s": NaN,
+        "encode_p50_s": 0.3897647819831036,
+        "stalls": 3,
+        "stall_total_s": 0.25301066199317557
+      }
+    },
+    {
+      "audio": "female_4c79acab.wav",
+      "path": "audio/female_4c79acab.wav",
+      "duration_s": 7.2,
+      "nonstream": {
+        "total_s": 6.2355335665051825,
+        "rtf": 0.8660463286812753,
+        "fps": 28.86681597977256,
+        "frames": 180,
+        "prepare_s": 0.002731975051574409,
+        "stages_s": {
+          "hubert": 0.1946138505009003,
+          "lmdm": 0.6603355690021999,
+          "stitch": 0.24562098929891363,
+          "warp": 1.6676595929893665,
+          "decode": 2.0006313967169262,
+          "putback": 1.3868009388679639
+        }
+      },
+      "stream": {
+        "gen_s": 5.81636281858664,
+        "rtf": 0.8078281692481444,
+        "fps": 30.947175342087668,
+        "frames": 180,
+        "chunks": 9,
+        "prepare_s": 0.07677722105290741,
+        "first_chunk_s": 0.0162121300236322,
+        "first_frames_compute_s": 0.7708139120368287,
+        "chunk_p50_s": 0.6331651884829625,
+        "chunk_p95_s": 1.8442031077691354,
+        "chunk_max_s": 1.8737746799597517,
+        "stages_p50_s": {
+          "hubert": 0.021652242518030107,
+          "lmdm": 0.0433518024510704,
+          "stitch": 0.026811930525582284,
+          "warp": 0.1765383425517939,
+          "decode": 0.22175925580086187,
+          "putback": 0.14914116793079302
+        },
+        "stages_total_s": {
+          "hubert": 0.1996435829787515,
+          "lmdm": 0.43351470003835857,
+          "stitch": 0.23372055270010605,
+          "warp": 1.5818306184373796,
+          "decode": 1.9628567173494957,
+          "putback": 1.318520892644301
+        }
+      },
+      "stream_threaded": {
+        "wall_s": 4.584627927979454,
+        "rtf": 0.6367538788860353,
+        "fps": 39.26163754783257,
+        "frames": 180,
+        "first_frame_s": 0.27858122548786923
+      },
+      "realtime": {
+        "prepare_s": 0.072610305971466,
+        "chunks": 9,
+        "chunks_with_frames": 7,
+        "ttfa_s": 3.54082560504321,
+        "ttfa_frames_s": 3.1223678580718115,
+        "first_chunk_latency_s": 2.7408256050432103,
+        "chunk_latency_p50_s": 2.6963010829640552,
+        "chunk_latency_p95_s": 2.799711803633254,
+        "chunk_latency_max_s": 2.808671354036778,
+        "compute_p50_s": 0.7181553530972451,
+        "encode_p50_s": 0.417487361934036,
+        "stalls": 3,
+        "stall_total_s": 1.3941348409745835
+      },
+      "realtime_serial": {
+        "prepare_s": 0.06637800601311028,
+        "chunks": 9,
+        "chunks_with_frames": 7,
+        "ttfa_s": 3.4725572790484875,
+        "ttfa_frames_s": 3.09173947700765,
+        "first_chunk_latency_s": 2.6725572790484877,
+        "chunk_latency_p50_s": 3.34791798396036,
+        "chunk_latency_p95_s": 3.834273133163806,
+        "chunk_latency_max_s": 3.877713437960483,
+        "compute_p50_s": 0.6363310490269214,
+        "encode_p50_s": 0.3690494280308485,
+        "stalls": 6,
+        "stall_total_s": 2.805156158911994
+      },
+      "realtime_threaded": {
+        "prepare_s": 0.0728857999201864,
+        "wall_s": 9.196155522949994,
+        "frames": 180,
+        "first_frame_s": 2.5559690470108762,
+        "chunks": 9,
+        "chunks_with_frames": 9,
+        "ttfa_s": 3.3089943659724668,
+        "ttfa_frames_s": 2.90723046194762,
+        "first_chunk_latency_s": 2.508994365972467,
+        "chunk_latency_p50_s": 2.537290074955672,
+        "chunk_latency_p95_s": 2.7028656325861813,
+        "chunk_latency_max_s": 2.7940648529678587,
+        "compute_p50_s": NaN,
+        "encode_p50_s": 0.41451802593655884,
+        "stalls": 4,
+        "stall_total_s": 0.28507048699538995
+      }
+    },
+    {
+      "audio": "female_4d61a3a4.wav",
+      "path": "audio/female_4d61a3a4.wav",
+      "duration_s": 6.16,
+      "nonstream": {
+        "total_s": 5.1052344754571095,
+        "rtf": 0.8287718304313489,
+        "fps": 30.16511792755831,
+        "frames": 154,
+        "prepare_s": 0.002478956012055278,
+        "stages_s": {
+          "hubert": 0.16751990496413782,
+          "lmdm": 0.6143545050290413,
+          "stitch": 0.19755362282739952,
+          "warp": 1.3070502032060176,
+          "decode": 1.621678164228797,
+          "putback": 1.1404229961917736
+        }
+      },
+      "stream": {
+        "gen_s": 4.949150417523924,
+        "rtf": 0.8034335093382994,
+        "fps": 31.11645171557479,
+        "frames": 154,
+        "chunks": 8,
+        "prepare_s": 0.0743095634970814,
+        "first_chunk_s": 0.01622024003881961,
+        "first_frames_compute_s": 0.7646406144485809,
+        "chunk_p50_s": 0.6301374009926803,
+        "chunk_p95_s": 1.638212413934525,
+        "chunk_max_s": 1.65027258801274,
+        "stages_p50_s": {
+          "hubert": 0.02197242248803377,
+          "lmdm": 0.043662629555910826,
+          "stitch": 0.028233398916199803,
+          "warp": 0.1748695542337373,
+          "decode": 0.21667225798591971,
+          "putback": 0.1547816091333516
+        },
+        "stages_total_s": {
+          "hubert": 0.17683920048875734,
+          "lmdm": 0.3871612571529113,
+          "stitch": 0.201246980112046,
+          "warp": 1.330316435021814,
+          "decode": 1.6322235458064824,
+          "putback": 1.1546222534961998
+        }
+      },
+      "stream_threaded": {
+        "wall_s": 4.0062197804800235,
+        "rtf": 0.6503603539740298,
+        "fps": 38.44022755575027,
+        "frames": 154,
+        "first_frame_s": 0.27362255851039663
+      },
+      "realtime": {
+        "prepare_s": 0.06836309295613319,
+        "chunks": 8,
+        "chunks_with_frames": 6,
+        "ttfa_s": 3.45677330205217,
+        "ttfa_frames_s": 3.044888920034282,
+        "first_chunk_latency_s": 2.65677330205217,
+        "chunk_latency_p50_s": 2.680161464051343,
+        "chunk_latency_p95_s": 2.7133154022914825,
+        "chunk_latency_max_s": 2.7219073890242726,
+        "compute_p50_s": 0.6937789444928057,
+        "encode_p50_s": 0.4035290409810841,
+        "stalls": 3,
+        "stall_total_s": 1.2452237129909918
+      },
+      "realtime_serial": {
+        "prepare_s": 0.07030702789779752,
+        "chunks": 8,
+        "chunks_with_frames": 6,
+        "ttfa_s": 3.5846413979306817,
+        "ttfa_frames_s": 3.1727081770077348,
+        "first_chunk_latency_s": 2.784641397930682,
+        "chunk_latency_p50_s": 3.3463936944492163,
+        "chunk_latency_p95_s": 3.8587614780070725,
+        "chunk_latency_max_s": 3.899403365012258,
+        "compute_p50_s": 0.6676077709998935,
+        "encode_p50_s": 0.38966489996528253,
+        "stalls": 5,
+        "stall_total_s": 2.4747619670815757
+      },
+      "realtime_threaded": {
+        "prepare_s": 0.0897300090873614,
+        "wall_s": 8.14771676599048,
+        "frames": 154,
+        "first_frame_s": 2.5557402200065553,
+        "chunks": 8,
+        "chunks_with_frames": 8,
+        "ttfa_s": 3.3442340480396524,
+        "ttfa_frames_s": 2.9128144970163703,
+        "first_chunk_latency_s": 2.5442340480396526,
+        "chunk_latency_p50_s": 2.4990867374930534,
+        "chunk_latency_p95_s": 2.5491440329980106,
+        "chunk_latency_max_s": 2.551787871052511,
+        "compute_p50_s": NaN,
+        "encode_p50_s": 0.4152145230327733,
+        "stalls": 1,
+        "stall_total_s": 0.007553823012858452
+      }
+    },
+    {
+      "audio": "female_4f713737.wav",
+      "path": "audio/female_4f713737.wav",
+      "duration_s": 7.84,
+      "nonstream": {
+        "total_s": 7.144695747992955,
+        "rtf": 0.9113132331623668,
+        "fps": 27.432938632139674,
+        "frames": 196,
+        "prepare_s": 0.0020171490032225847,
+        "stages_s": {
+          "hubert": 0.22306773898890242,
+          "lmdm": 0.665589455049485,
+          "stitch": 0.2911999738425948,
+          "warp": 2.0418026064289734,
+          "decode": 2.2412832138943486,
+          "putback": 1.5830435475800186
+        }
+      },
+      "stream": {
+        "gen_s": 6.404385845642537,
+        "rtf": 0.8168859496993032,
+        "fps": 30.604027415580514,
+        "frames": 196,
+        "chunks": 10,
+        "prepare_s": 0.07723904855083674,
+        "first_chunk_s": 0.016249954991508275,
+        "first_frames_compute_s": 0.7906287540099584,
+        "chunk_p50_s": 0.6446516159921885,
+        "chunk_p95_s": 1.6943000019236933,
+        "chunk_max_s": 1.8231639659497887,
+        "stages_p50_s": {
+          "hubert": 0.021791772509459406,
+          "lmdm": 0.04358913248870522,
+          "stitch": 0.028311807138379663,
+          "warp": 0.17748782789567485,
+          "decode": 0.22121497453190386,
+          "putback": 0.15202218788908795
+        },
+        "stages_total_s": {
+          "hubert": 0.21750579454237595,
+          "lmdm": 0.4763861790415831,
+          "stitch": 0.2685593798523769,
+          "warp": 1.720436853240244,
+          "decode": 2.167117567383684,
+          "putback": 1.4681600072653964
+        }
+      },
+      "stream_threaded": {
+        "wall_s": 4.890189703030046,
+        "rtf": 0.6237486866109753,
+        "fps": 40.08024471495554,
+        "frames": 196,
+        "first_frame_s": 0.26352119946386665
+      },
+      "realtime": {
+        "prepare_s": 0.1038064849562943,
+        "chunks": 10,
+        "chunks_with_frames": 8,
+        "ttfa_s": 3.4751769170397893,
+        "ttfa_frames_s": 3.0728532960638404,
+        "first_chunk_latency_s": 2.6751769170397894,
+        "chunk_latency_p50_s": 2.690926405030768,
+        "chunk_latency_p95_s": 2.7345635986758863,
+        "chunk_latency_max_s": 2.7472032330464575,
+        "compute_p50_s": 0.693206776457373,
+        "encode_p50_s": 0.398130324552767,
+        "stalls": 4,
+        "stall_total_s": 1.2206528360024098
+      },
+      "realtime_serial": {
+        "prepare_s": 0.06774738593958318,
+        "chunks": 10,
+        "chunks_with_frames": 8,
+        "ttfa_s": 3.584635787992738,
+        "ttfa_frames_s": 3.2061049069743603,
+        "first_chunk_latency_s": 2.7846357879927384,
+        "chunk_latency_p50_s": 3.6469966059434227,
+        "chunk_latency_p95_s": 4.413220019236673,
+        "chunk_latency_max_s": 4.474075492904522,
+        "compute_p50_s": 0.6622866119723767,
+        "encode_p50_s": 0.3729388210340403,
+        "stalls": 7,
+        "stall_total_s": 3.1294397049117846
+      },
+      "realtime_threaded": {
+        "prepare_s": 0.07386133191175759,
+        "wall_s": 9.780373236979358,
+        "frames": 196,
+        "first_frame_s": 2.556954417959787,
+        "chunks": 10,
+        "chunks_with_frames": 10,
+        "ttfa_s": 3.32161288196221,
+        "ttfa_frames_s": 2.911541879060678,
+        "first_chunk_latency_s": 2.52161288196221,
+        "chunk_latency_p50_s": 2.51739017048385,
+        "chunk_latency_p95_s": 2.58580649684649,
+        "chunk_latency_max_s": 2.595654313033447,
+        "compute_p50_s": NaN,
+        "encode_p50_s": 0.40578983002342284,
+        "stalls": 2,
+        "stall_total_s": 0.07404143107123673
+      }
+    },
+    {
+      "audio": "male_3b393694.wav",
+      "path": "audio/male_3b393694.wav",
+      "duration_s": 4.24,
+      "nonstream": {
+        "total_s": 3.6507259699283168,
+        "rtf": 0.8610202759264898,
+        "fps": 29.035320884980404,
+        "frames": 106,
+        "prepare_s": 0.0027065699687227607,
+        "stages_s": {
+          "hubert": 0.11990750447148457,
+          "lmdm": 0.4313879855326377,
+          "stitch": 0.1401492315926589,
+          "warp": 0.9634203971363604,
+          "decode": 1.1501835156232119,
+          "putback": 0.7931676558800973
+        }
+      },
+      "stream": {
+        "gen_s": 3.5272713575395755,
+        "rtf": 0.8319036220612206,
+        "fps": 30.051558061566205,
+        "frames": 106,
+        "chunks": 6,
+        "prepare_s": 0.08075358596397564,
+        "first_chunk_s": 0.016133684082888067,
+        "first_frames_compute_s": 0.7623546180548146,
+        "chunk_p50_s": 0.6559993815026246,
+        "chunk_p95_s": 1.4484176204248798,
+        "chunk_max_s": 1.470254805055447,
+        "stages_p50_s": {
+          "hubert": 0.021583526977337897,
+          "lmdm": 0.04379680549027398,
+          "stitch": 0.027769616339355707,
+          "warp": 0.18228132574586198,
+          "decode": 0.2213004970108159,
+          "putback": 0.1614169454551302
+        },
+        "stages_total_s": {
+          "hubert": 0.1197361639351584,
+          "lmdm": 0.2639741389430128,
+          "stitch": 0.14644085487816483,
+          "warp": 0.9492858422454447,
+          "decode": 1.1628172063501552,
+          "putback": 0.8320560030406341
+        }
+      },
+      "stream_threaded": {
+        "wall_s": 2.6853121539461426,
+        "rtf": 0.6333283381948449,
+        "fps": 39.473995544328055,
+        "frames": 106,
+        "first_frame_s": 0.2752631484763697
+      },
+      "realtime": {
+        "prepare_s": 0.06878591305576265,
+        "chunks": 6,
+        "chunks_with_frames": 4,
+        "ttfa_s": 3.4643593869404867,
+        "ttfa_frames_s": 3.098766140989028,
+        "first_chunk_latency_s": 2.664359386940487,
+        "chunk_latency_p50_s": 2.6211254704976454,
+        "chunk_latency_p95_s": 2.658127160551958,
+        "chunk_latency_max_s": 2.664359386940487,
+        "compute_p50_s": 0.6638366235420108,
+        "encode_p50_s": 0.3662575865164399,
+        "stalls": 1,
+        "stall_total_s": 0.8830240840557959
+      },
+      "realtime_serial": {
+        "prepare_s": 0.07003573700785637,
+        "chunks": 6,
+        "chunks_with_frames": 4,
+        "ttfa_s": 3.5281829859595746,
+        "ttfa_frames_s": 3.1265877049881965,
+        "first_chunk_latency_s": 2.7281829859595748,
+        "chunk_latency_p50_s": 3.1846572245121934,
+        "chunk_latency_p95_s": 3.346818354936782,
+        "chunk_latency_max_s": 3.3519821340357883,
+        "compute_p50_s": 0.7012804124969989,
+        "encode_p50_s": 0.39812367042759433,
+        "stalls": 3,
+        "stall_total_s": 1.6637991480762135
+      },
+      "realtime_threaded": {
+        "prepare_s": 0.06905497598927468,
+        "wall_s": 6.009093114058487,
+        "frames": 106,
+        "first_frame_s": 2.5572023760760203,
+        "chunks": 6,
+        "chunks_with_frames": 6,
+        "ttfa_s": 3.2776773610385135,
+        "ttfa_frames_s": 2.9102765710558742,
+        "first_chunk_latency_s": 2.4776773610385137,
+        "chunk_latency_p50_s": 2.4583774025086313,
+        "chunk_latency_p95_s": 2.641472221771255,
+        "chunk_latency_max_s": 2.693841505004093,
+        "compute_p50_s": NaN,
+        "encode_p50_s": 0.3962190810125321,
+        "stalls": 2,
+        "stall_total_s": 0.21616414396557992
+      }
+    },
+    {
+      "audio": "male_3f28cc02.wav",
+      "path": "audio/male_3f28cc02.wav",
+      "duration_s": 6.0,
+      "nonstream": {
+        "total_s": 5.0332283929456025,
+        "rtf": 0.8388713988242671,
+        "fps": 29.8019458465733,
+        "frames": 150,
+        "prepare_s": 0.00198470801115036,
+        "stages_s": {
+          "hubert": 0.163489808968734,
+          "lmdm": 0.6269104770035483,
+          "stitch": 0.19167166750412434,
+          "warp": 1.2852973748231307,
+          "decode": 1.5854902367573231,
+          "putback": 1.1083519243984483
+        }
+      },
+      "stream": {
+        "gen_s": 4.877662159036845,
+        "rtf": 0.8129436931728075,
+        "fps": 30.752437358150154,
+        "frames": 150,
+        "chunks": 8,
+        "prepare_s": 0.0763229364529252,
+        "first_chunk_s": 0.016071574005763978,
+        "first_frames_compute_s": 0.7714066910557449,
+        "chunk_p50_s": 0.6434773645014502,
+        "chunk_p95_s": 1.5104972277476918,
+        "chunk_max_s": 1.5220356109784916,
+        "stages_p50_s": {
+          "hubert": 0.021954220486804843,
+          "lmdm": 0.043828469002619386,
+          "stitch": 0.027869005920365453,
+          "warp": 0.17518313514301553,
+          "decode": 0.2171473570051603,
+          "putback": 0.16048644296824932
+        },
+        "stages_total_s": {
+          "hubert": 0.17137874296167865,
+          "lmdm": 0.35227710247272626,
+          "stitch": 0.19802235200768337,
+          "warp": 1.3062045163242146,
+          "decode": 1.610965960600879,
+          "putback": 1.1790003007045016
+        }
+      },
+      "stream_threaded": {
+        "wall_s": 3.6295226174988784,
+        "rtf": 0.6049204362498131,
+        "fps": 41.327749075542535,
+        "frames": 150,
+        "first_frame_s": 0.2655090495245531
+      },
+      "realtime": {
+        "prepare_s": 0.07225001801270992,
+        "chunks": 8,
+        "chunks_with_frames": 6,
+        "ttfa_s": 3.4599490789696574,
+        "ttfa_frames_s": 3.0286289900541306,
+        "first_chunk_latency_s": 2.6599490789696576,
+        "chunk_latency_p50_s": 2.689906037983019,
+        "chunk_latency_p95_s": 2.723022102523828,
+        "chunk_latency_max_s": 2.7260887190466745,
+        "compute_p50_s": 0.7117030959925614,
+        "encode_p50_s": 0.388991123996675,
+        "stalls": 4,
+        "stall_total_s": 1.088914773077704
+      },
+      "realtime_serial": {
+        "prepare_s": 0.06922958395443857,
+        "chunks": 8,
+        "chunks_with_frames": 6,
+        "ttfa_s": 3.4549886119784787,
+        "ttfa_frames_s": 3.097869066055864,
+        "first_chunk_latency_s": 2.654988611978479,
+        "chunk_latency_p50_s": 3.2754429640364835,
+        "chunk_latency_p95_s": 3.690224590798607,
+        "chunk_latency_max_s": 3.7024525500601158,
+        "compute_p50_s": 0.6465185504639521,
+        "encode_p50_s": 0.40184879244770855,
+        "stalls": 5,
+        "stall_total_s": 2.247463938081636
+      },
+      "realtime_threaded": {
+        "prepare_s": 0.07287058199290186,
+        "wall_s": 7.575437385006808,
+        "frames": 150,
+        "first_frame_s": 2.5511287749977782,
+        "chunks": 8,
+        "chunks_with_frames": 8,
+        "ttfa_s": 3.291871086927131,
+        "ttfa_frames_s": 2.9150149939814582,
+        "first_chunk_latency_s": 2.491871086927131,
+        "chunk_latency_p50_s": 2.488218472455628,
+        "chunk_latency_p95_s": 2.5883058125828393,
+        "chunk_latency_max_s": 2.612157488008961,
+        "compute_p50_s": NaN,
+        "encode_p50_s": 0.37898563651833683,
+        "stalls": 2,
+        "stall_total_s": 0.12028640108183009
+      }
+    },
+    {
+      "audio": "male_4a84e0cc.wav",
+      "path": "audio/male_4a84e0cc.wav",
+      "duration_s": 6.88,
+      "nonstream": {
+        "total_s": 5.641663288988639,
+        "rtf": 0.8200091989809069,
+        "fps": 30.487462861477123,
+        "frames": 172,
+        "prepare_s": 0.0022812909446656704,
+        "stages_s": {
+          "hubert": 0.18781223602127284,
+          "lmdm": 0.6294895694591105,
+          "stitch": 0.21809096110519022,
+          "warp": 1.505180281412322,
+          "decode": 1.8188406607951038,
+          "putback": 1.2155263382010162
+        }
+      },
+      "stream": {
+        "gen_s": 5.423763196915388,
+        "rtf": 0.7883376739702599,
+        "fps": 31.712298962060167,
+        "frames": 172,
+        "chunks": 9,
+        "prepare_s": 0.07633677899139002,
+        "first_chunk_s": 0.01591958006611094,
+        "first_frames_compute_s": 0.730494711024221,
+        "chunk_p50_s": 0.6209588309866376,
+        "chunk_p95_s": 1.5485953515104485,
+        "chunk_max_s": 1.5588108809897676,
+        "stages_p50_s": {
+          "hubert": 0.021854409540537745,
+          "lmdm": 0.04324059700593352,
+          "stitch": 0.02734503708779812,
+          "warp": 0.17265587096335366,
+          "decode": 0.21463856485206634,
+          "putback": 0.14912374346749857
+        },
+        "stages_total_s": {
+          "hubert": 0.18989016610430554,
+          "lmdm": 0.3864176333299838,
+          "stitch": 0.22347222379175946,
+          "warp": 1.4519739077659324,
+          "decode": 1.8322659413679503,
+          "putback": 1.2700105224503204
+        }
+      },
+      "stream_threaded": {
+        "wall_s": 4.041011262568645,
+        "rtf": 0.5873562881640473,
+        "fps": 42.56360322308758,
+        "frames": 172,
+        "first_frame_s": 0.2647070109960623
+      },
+      "realtime": {
+        "prepare_s": 0.06959487404674292,
+        "chunks": 9,
+        "chunks_with_frames": 7,
+        "ttfa_s": 3.3898243099683896,
+        "ttfa_frames_s": 3.050882362993434,
+        "first_chunk_latency_s": 2.5898243099683897,
+        "chunk_latency_p50_s": 2.7902419219259174,
+        "chunk_latency_p95_s": 2.8812362763821144,
+        "chunk_latency_max_s": 2.8889578299829735,
+        "compute_p50_s": 0.743558497983031,
+        "encode_p50_s": 0.39008893503341824,
+        "stalls": 4,
+        "stall_total_s": 1.201044115982949
+      },
+      "realtime_serial": {
+        "prepare_s": 0.06841223104856908,
+        "chunks": 9,
+        "chunks_with_frames": 7,
+        "ttfa_s": 3.441142000956461,
+        "ttfa_frames_s": 3.0718042160151526,
+        "first_chunk_latency_s": 2.641142000956461,
+        "chunk_latency_p50_s": 3.321571942954324,
+        "chunk_latency_p95_s": 3.905700513516553,
+        "chunk_latency_max_s": 3.9156944210454823,
+        "compute_p50_s": 0.6496045429958031,
+        "encode_p50_s": 0.39502797508612275,
+        "stalls": 6,
+        "stall_total_s": 2.5545524200890197
+      },
+      "realtime_threaded": {
+        "prepare_s": 0.07304482301697135,
+        "wall_s": 8.371815548976883,
+        "frames": 172,
+        "first_frame_s": 2.548592916922644,
+        "chunks": 9,
+        "chunks_with_frames": 9,
+        "ttfa_s": 3.2581429249839857,
+        "ttfa_frames_s": 2.8917014109902084,
+        "first_chunk_latency_s": 2.458142924983986,
+        "chunk_latency_p50_s": 2.486791236908175,
+        "chunk_latency_p95_s": 2.5406607035407793,
+        "chunk_latency_max_s": 2.542879005963914,
+        "compute_p50_s": NaN,
+        "encode_p50_s": 0.37796837592031807,
+        "stalls": 2,
+        "stall_total_s": 0.08473608097992802
+      }
+    }
+  ]
+}
