@@ -31,6 +31,7 @@ hf download digital-avatar/ditto-talkinghead --local-dir checkpoints \
 | `core/models/lmdm.py` | The LMDM module makes its noise on its own `device` (default `cuda`); it now gets the real device. |
 | `core/models/{appearance_extractor,motion_extractor,warp_network,decoder}.py` | fp16 autocast only on CUDA; MPS/CPU run fp32 (torch 2.3 can't autocast on MPS). |
 | `core/atomic_components/motion_stitch.py` | New eye mode `delta_eye_open_n="seq"`: `delta_eye_arr` is a per-frame eye sequence (used by the liveliness option). |
+| `core/aux_models/mediapipe_landmark478.py` | `np.atan2` → `np.arctan2` (same function; `atan2` exists only in numpy ≥ 2, and mediapipe needs numpy 1.26). Only the TensorRT cfg uses this code path (blaze_face + face_mesh engines); the PyTorch cfg uses the mediapipe task file. |
 | `bench/devutil.py` | Sets `PYTORCH_ENABLE_MPS_FALLBACK=1`: the warp's 3-D `grid_sample` has no MPS kernel and runs on the CPU. |
 
 On CUDA none of these change behaviour.
