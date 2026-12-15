@@ -14,3 +14,7 @@ uvicorn
 python-multipart
 psutil
 nvidia-ml-py
+# building batched TensorRT engines (bench/tools/make_batched_onnx.py). pinned to the tested versions: a newer onnx may pull a newer protobuf,
+# which breaks mediapipe 0.10.21 (needs protobuf 4.x)
+onnx==1.17.0
+onnx-graphsurgeon==0.6.1
