@@ -17,7 +17,9 @@ import json
 import math
 import os
 import shutil
+import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -268,8 +270,9 @@ _background: set = set()
 
 
 class Frames:
-    """Messages for one streaming response: 1 byte kind (0 = JSON, 1 = fMP4 chunk), 4 byte big-endian length,
-    payload. One chunked HTTP(S) response instead of a WebSocket (see leapTalkGit/bench/ui_server.py)."""
+    """Messages for one streaming response: 1 byte kind (0 = JSON, 1 = video fMP4 chunk, 2 = audio fMP4 bytes),
+    4 byte big-endian length, payload. One chunked HTTP(S) response instead of a WebSocket
+    (see leapTalkGit/bench/ui_server.py)."""
 
     def __init__(self):
         self.q: asyncio.Queue = asyncio.Queue()
@@ -280,6 +283,52 @@ class Frames:
 
     def video(self, b: bytes) -> None:
         self.q.put_nowait(b"\x01" + len(b).to_bytes(4, "big") + b)
+
+    def audio(self, b: bytes) -> None:
+        self.q.put_nowait(b"\x02" + len(b).to_bytes(4, "big") + b)
+
+
+class AudioTrack:
+    """One AAC encoder for the whole stream, sent as its own audio-only fragmented MP4 track.
+
+    Encoding each 0.4 s chunk's audio separately (as the video chunks are) clicks at every chunk boundary: AAC works
+    in 1024-sample frames that do not line up with the chunks, and every new encode starts from silence. Here the audio
+    of each chunk is written to one long-running ffmpeg, so the sound is continuous; the browser plays it from a second
+    MediaSource buffer, aligned with the video by timestamps (both start at 0 and advance by frames / fps)."""
+
+    def __init__(self, out: Frames, sr: int):
+        loop = asyncio.get_running_loop()
+        self.proc = subprocess.Popen(
+            # no input probing (it would hold back the start); 20 ms fragments (~1 AAC frame), flushed at once (without
+            # -frag_duration the muxer keeps everything until the end)
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-probesize", "32", "-analyzeduration", "0",
+             "-fflags", "nobuffer", "-f", "s16le", "-ar", str(sr), "-ac", "1", "-i", "pipe:0",
+             "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-f", "mp4", "-flush_packets", "1", "-frag_duration", "20000",
+             "-movflags", "+empty_moov+default_base_moof+frag_keyframe", "pipe:1"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.reader = threading.Thread(target=self._read, args=(loop, out), daemon=True)
+        self.reader.start()
+
+    def _read(self, loop, out: Frames) -> None:
+        while b := self.proc.stdout.read1(1 << 16):
+            loop.call_soon_threadsafe(out.audio, b)
+
+    def write(self, audio16k: np.ndarray) -> None:
+        if self.proc.stdin.closed:
+            return
+        self.proc.stdin.write((np.clip(audio16k, -1, 1) * 32767).astype("<i2").tobytes())
+        self.proc.stdin.flush()
+
+    async def close(self) -> None:
+        """End of stream: flush the encoder and wait until its last bytes are queued."""
+        if not self.proc.stdin.closed:
+            self.proc.stdin.close()
+        await asyncio.get_running_loop().run_in_executor(None, self.reader.join)
+        self.proc.wait()
+
+    def kill(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
 
 
 class ChunkSender:
@@ -295,6 +344,7 @@ class ChunkSender:
         self.fed: list[tuple[int, float]] = []  # (samples received so far, time) after each slice
         self.encoding: set = set()
         self.q: asyncio.Queue = asyncio.Queue()
+        self.audio = AudioTrack(out, r.sr)
         self.task = asyncio.create_task(self._send())
 
     def _avail(self, end_sample: int) -> float:
@@ -323,7 +373,10 @@ class ChunkSender:
         end = start + len(frames)
         self.frames += len(frames)
         path = self.out_dir / f"c{self.n:04d}.mp4"
-        fut = asyncio.get_running_loop().run_in_executor(ENC, r.encode_fmp4_chunk, frames, audio, path, True)
+        n_s = len(frames) * ditto_core.HOP  # exactly the chunk's video length, so audio and video stay aligned
+        audio = np.asarray(audio, np.float32)[:n_s]
+        self.audio.write(np.pad(audio, (0, n_s - len(audio))))
+        fut = asyncio.get_running_loop().run_in_executor(ENC, r.encode_fmp4_chunk, frames, None, path, True)
         self.encoding.add(fut)
         fut.add_done_callback(self.encoding.discard)
         await self.q.put(({"type": "chunk", "index": self.n, "frames": int(len(frames)), "fps": r.fps,
@@ -346,8 +399,10 @@ class ChunkSender:
     async def finish(self) -> None:
         await self.q.put(None)
         await self.task
+        await self.audio.close()
 
     def cancel(self) -> None:
+        self.audio.kill()
         if self.task.done():
             if not self.task.cancelled():
                 self.task.exception()

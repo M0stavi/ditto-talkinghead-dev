@@ -244,22 +244,28 @@ $('#recBtn').onclick=async()=>{
   rec=r;$('#recBtn').textContent='■ Stop';$('#recBtn').classList.add('live');
   r.timer=setInterval(()=>{const s=(performance.now()-r.t0)/1000;$('#recInfo').textContent=`Recording… ${f1(s)} s (max ${REC_MAX_S} s)`;if(s>=REC_MAX_S)$('#recBtn').click()},200)};
 
-// ---------------- MSE player for per-chunk fragmented MP4
-const MIME='video/mp4; codecs="avc1.64001e, mp4a.40.2"';
+// ---------------- MSE player: video in per-chunk fragmented MP4, audio as one continuous fragmented MP4 track
+// (encoding the audio per chunk clicked at every chunk boundary; see AudioTrack in ui_server.py)
+const VMIME='video/mp4; codecs="avc1.64001e"', AMIME='audio/mp4; codecs="mp4a.40.2"';
 function makePlayer(v,onStall){
-  if(!window.MediaSource||!MediaSource.isTypeSupported(MIME))throw new Error('MediaSource not supported in this browser');
+  if(!window.MediaSource||!MediaSource.isTypeSupported(VMIME)||!MediaSource.isTypeSupported(AMIME))throw new Error('MediaSource not supported in this browser');
   const ms=new MediaSource();v.src=URL.createObjectURL(ms);
   v.play().catch(()=>{});v.pause();  // play() inside the click unlocks later programmatic play (Safari); then hold
-  let sb=null,q=[],ts=0,ended=false,started=false;const auto=PLAY_BUF<0;let buf=auto?0.4:PLAY_BUF,stalls=0;
+  let vsb=null,asb=null,vq=[],aq=[],ts=0,ended=false,started=false;const auto=PLAY_BUF<0;let buf=auto?0.4:PLAY_BUF,stalls=0;
   // playout buffer: start (and resume after a stall) only once `buf` seconds beyond the play position are buffered
+  // (v.buffered = where both audio and video are buffered)
   const ahead=()=>v.buffered.length?v.buffered.end(v.buffered.length-1)-v.currentTime:0;
-  const kick=()=>{if(v.paused&&(ended||ahead()>=buf+0.39)){started=true;v.play().catch(()=>{})}};  // +0.39: the chunk now playing
+  // +0.25: the chunk now playing (0.4 s), less the ~0.1 s of audio the AAC encoder only releases with the next chunk
+  const kick=()=>{if(v.paused&&(ended||ahead()>=buf+0.25)){started=true;v.play().catch(()=>{})}};
   v.onwaiting=()=>{if(!started||ended)return;stalls++;if(auto)buf=Math.min(buf+0.4,2);if(buf>0)v.pause();onStall&&onStall(stalls,buf)};  // stalled: hold until the buffer refills (auto: a bigger one)
-  const pump=()=>{if(!sb||sb.updating||ms.readyState!=='open')return;const s=q.shift();
-    if(s){sb.timestampOffset=s.ts;sb.appendBuffer(s.bytes);return}
-    if(ended)try{ms.endOfStream()}catch(_){}};
-  ms.addEventListener('sourceopen',()=>{sb=ms.addSourceBuffer(MIME);sb.mode='segments';sb.addEventListener('updateend',()=>{kick();pump()});pump()},{once:true});
-  return {push(bytes,dur){q.push({bytes,ts});ts+=dur;pump()},end(){ended=true;pump();kick()}};
+  const pump=()=>{if(!vsb||ms.readyState!=='open')return;
+    if(!vsb.updating&&vq.length){const s=vq.shift();vsb.timestampOffset=s.ts;vsb.appendBuffer(s.bytes)}
+    if(!asb.updating&&aq.length){  // audio bytes are one continuous stream (its own timestamps): append as they come
+      const n=aq.reduce((a,x)=>a+x.length,0),all=new Uint8Array(n);let o=0;for(const x of aq){all.set(x,o);o+=x.length}aq=[];asb.appendBuffer(all)}
+    if(ended&&!vq.length&&!aq.length&&!vsb.updating&&!asb.updating)try{ms.endOfStream()}catch(_){}};
+  ms.addEventListener('sourceopen',()=>{vsb=ms.addSourceBuffer(VMIME);asb=ms.addSourceBuffer(AMIME);vsb.mode=asb.mode='segments';
+    for(const sb of [vsb,asb])sb.addEventListener('updateend',()=>{kick();pump()});pump()},{once:true});
+  return {push(bytes,dur){vq.push({bytes,ts});ts+=dur;pump()},pushAudio(bytes){aq.push(bytes);pump()},end(){ended=true;pump();kick()}};
 }
 const CHUNK_HEAD='<tr><th>#</th><th>Frames</th><th>Audio ready</th><th>Chunk ready</th><th>Latency</th><th>Compute</th><th>Encode</th><th>Gen FPS</th></tr>';
 function logChunk(m){const t=$('#chunkLog');t.insertAdjacentHTML('beforeend',`<tr><td>${m.index+1}</td><td>${m.start_frame}–${m.start_frame+m.frames-1}</td><td>${f3(m.available_at_s)} s</td><td>${f3(m.ready_at_s)} s</td><td>${ms(m.latency_s)}</td><td>${ms(m.compute_s)}</td><td>${ms(m.encode_s)}</td><td>${f1(m.frames/m.compute_s)}</td></tr>`);
@@ -272,10 +278,11 @@ function playStream(audio,realtime,h={}){  // stream a clip through /api/stream 
   const v=$('#out');v.poster=FACE()!=null&&cropUrl?cropUrl:$('#iPrev').src;const player=makePlayer(v,(n,b)=>h.onStall&&h.onStall(n,b)),tReq=performance.now();let meta=null,closed=false,tFirst=null,vidS=0,need=0;
   vHooks={playing:()=>h.onPlaying&&h.onPlaying((performance.now()-tReq)/1000),ended:()=>h.onEnded&&h.onEnded()};
   const ctl=new AbortController(),fail=msg=>{if(closed)return;closed=true;report('stream failed: '+msg);h.onError&&h.onError(msg)};
-  const handle=(kind,payload)=>{  // kind 1 = fMP4 chunk for the last 'chunk' message, 0 = JSON message
+  const handle=(kind,payload)=>{  // kind 1 = video fMP4 chunk for the last 'chunk' message, 2 = audio bytes, 0 = JSON message
     if(kind===1){const d=meta.frames/meta.fps,t=performance.now()/1000;if(tFirst==null)tFirst=t;
       need=Math.max(need,t-tFirst-vidS);vidS+=d;h.onNeed&&h.onNeed(need);  // chunk later than its play time if started at the first chunk
       player.push(payload,d);return}
+    if(kind===2){player.pushAudio(payload);return}  // continuous audio track
     const m=JSON.parse(new TextDecoder().decode(payload));
     if(m.type==='start')h.onStart&&h.onStart(m);
     else if(m.type==='chunk'){meta=m;h.onChunk&&h.onChunk(m)}

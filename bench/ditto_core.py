@@ -497,8 +497,9 @@ class DittoRunner:
         return frames, stages
 
     # ------------------------------------------------------------------ encoding
-    def encode_fmp4_chunk(self, frames: np.ndarray, audio16k: np.ndarray, out_path, fast: bool = True) -> float:
+    def encode_fmp4_chunk(self, frames: np.ndarray, audio16k: np.ndarray | None, out_path, fast: bool = True) -> float:
         """One chunk as fragmented MP4 (h264 + aac) for MediaSource playback; returns seconds.
+        audio16k=None: video only (the web UI sends the audio as one continuous track, see ui_server.AudioTrack).
         fast=True: x264 ultrafast/zerolatency (what the UI uses); fast=False: x264 default preset."""
         t0 = time.perf_counter()
         out_path = Path(out_path)
@@ -510,13 +511,18 @@ class DittoRunner:
                                 ffmpeg_params=params + ["-pix_fmt", "yuv420p"], ffmpeg_log_level="error") as w:
             for fr in frames:
                 w.append_data(fr)
+        flags = ["-movflags", "+empty_moov+default_base_moof+frag_keyframe+omit_tfhd_offset"]
+        if audio16k is None:
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(tmp_v), "-c:v", "copy", *flags,
+                            str(out_path), "-y"], check=True)
+            tmp_v.unlink(missing_ok=True)
+            return time.perf_counter() - t0
         import soundfile as sf
         sf.write(str(tmp_a), np.clip(audio16k, -1, 1), self.sr, subtype="PCM_16")
         dur = frames.shape[0] / self.fps
         subprocess.run(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(tmp_v), "-i", str(tmp_a), "-c:v", "copy",
-             "-c:a", "aac", "-b:a", "96k", "-af", "apad", "-t", f"{dur:.6f}", "-movflags",
-             "+empty_moov+default_base_moof+frag_keyframe+omit_tfhd_offset", str(out_path), "-y"],
+             "-c:a", "aac", "-b:a", "96k", "-af", "apad", "-t", f"{dur:.6f}", *flags, str(out_path), "-y"],
             check=True,
         )
         tmp_v.unlink(missing_ok=True)
