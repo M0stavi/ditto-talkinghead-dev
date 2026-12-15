@@ -156,12 +156,14 @@ def main():
 
     if args.model == "decoder":
         rel = dst.relative_to(ROOT) if dst.is_relative_to(ROOT) else dst
-        print("\nnext, build the engine (batch 1..20, tuned for 10):")
+        # max batch 10 = one 0.4 s chunk. Max 20 needed 3.4 GB of context memory and ran out of memory while building
+        # on the shared 4090; larger chunks are split into calls of <= 10 frames.
+        print("\nnext, build the engine (batch 1..10; takes ~7 min on the 4090):")
         print("  mkdir -p checkpoints/ditto_trt_batched")
         print(f"  polygraphy convert {rel} -o checkpoints/ditto_trt_batched/decoder_fp16.engine \\\n"
-              "    --fp16 --builder-optimization-level=5 --pool-limit workspace:4G \\\n"
+              "    --fp16 --builder-optimization-level=5 --pool-limit workspace:2G \\\n"
               "    --trt-min-shapes feature:[1,256,64,64] --trt-opt-shapes feature:[10,256,64,64] "
-              "--trt-max-shapes feature:[20,256,64,64]")
+              "--trt-max-shapes feature:[10,256,64,64]")
 
 
 if __name__ == "__main__":
