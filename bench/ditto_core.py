@@ -144,6 +144,27 @@ class DittoRunner:
         self.sdk = StreamSDK(self.cfg_pkl, self.data_root)  # loads all models; threads only start in threaded mode
         self.load_seconds = time.perf_counter() - t0
         self.sdk.avatar_registrar = _CachedRegistrar(self.sdk.avatar_registrar)  # also used by StreamSDK.setup()
+        self._core_render = (self.sdk.warp_f3d, self.sdk.decode_f3d)  # Ditto's own wrappers
+        self._fast_render = None
+        self.trt_fast = False
+        if backend == "trt" and os.environ.get("DITTO_TRT_FAST", "1") != "0":
+            self.set_trt_fast(True)
+        if backend == "trt":
+            print(f"TensorRT fast path: {'on' if self.trt_fast else 'off'}", flush=True)
+
+    def set_trt_fast(self, on: bool) -> None:
+        """Swap warp/decode between bench/trt_fast.py (buffers allocated once, warp -> decode stays on the GPU)
+        and Ditto's own TRTWrapper calls. Covers stepwise, threaded and offline paths (they all use sdk.*)."""
+        if on:
+            if self.backend != "trt":
+                raise ValueError("the fast path is TensorRT only")
+            if self._fast_render is None:
+                import trt_fast
+                self._fast_render = trt_fast.make(self.sdk)
+            self.sdk.warp_f3d, self.sdk.decode_f3d = self._fast_render
+        else:
+            self.sdk.warp_f3d, self.sdk.decode_f3d = self._core_render
+        self.trt_fast = bool(on)
 
     # ------------------------------------------------------------------ geometry
     @property
@@ -162,7 +183,7 @@ class DittoRunner:
         return {"backend": self.backend, "device": self.device, "steps": self.steps, "overlap": self.overlap,
                 "chunk_frames": self.slice_frames, "chunk_seconds": self.slice_seconds, "ns_steps": self.ns_steps,
                 "ns_overlap": self.ns_overlap, "emo": self.emo, "seed": self.seed, "max_size": self.max_size,
-                "liveliness": self.liveliness, "fps": self.fps}
+                "liveliness": self.liveliness, "fps": self.fps, "trt_fast": self.trt_fast}
 
     # ------------------------------------------------------------------ helpers
     def _sync(self):

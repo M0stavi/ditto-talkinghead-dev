@@ -11,7 +11,7 @@ Plan step 1 (plan_batched_engines.md). Each engine (and the per-frame warp -> de
 waste = A - C is what step 2 (bench/trt_fast.py) can remove without rebuilding engines.
 
 Usage (4090 server, venv active, CUDA_VISIBLE_DEVICES=0):
-  python bench/tools/trt_microbench.py [--iters 50 --warmup 10] [--trt_dir ditto_trt_Ampere_Plus] [--json out.json]
+  python bench/tools/trt_microbench.py [--iters 50 --warmup 10] [--trt_dir ditto_trt_Ampere_Plus] [--json bench/results/microbench/g4090.json]
 The GPU is shared, so medians are reported (and p90 to show the noise). Runs ~1 min, needs ~1.5 GB GPU memory.
 """
 from __future__ import annotations
@@ -218,7 +218,7 @@ def main():
     ap.add_argument("--iters", type=int, default=50)
     ap.add_argument("--warmup", type=int, default=10)
     ap.add_argument("--chunk_frames", type=int, default=10, help="frames per chunk, for the per-chunk estimate")
-    ap.add_argument("--json", default=None, help="also save the numbers to this JSON file")
+    ap.add_argument("--json", default=None, help="also save the numbers to this JSON file (keep it out of bench/results/*.json: make_report and the UI read those as benchmark runs)")
     args = ap.parse_args()
 
     if not torch.cuda.is_available():
