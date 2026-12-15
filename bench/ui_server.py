@@ -16,6 +16,7 @@ import concurrent.futures
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -93,7 +94,9 @@ def resolve_audio(audio: str) -> Path:
 
 
 def avatar_list():
-    return sorted(p.name for p in (BENCH / "avatars").iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
+    """Avatar file names in natural order (avatar2 before avatar10)."""
+    names = [p.name for p in (BENCH / "avatars").iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png")]
+    return sorted(names, key=lambda n: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", n)])
 
 
 def resolve_image(image: str | None) -> Path:
