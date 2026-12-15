@@ -150,7 +150,13 @@ class DittoRunner:
         if backend == "trt" and os.environ.get("DITTO_TRT_FAST", "1") != "0":
             self.set_trt_fast(True)
         if backend == "trt":
-            print(f"TensorRT fast path: {'on' if self.trt_fast else 'off'}", flush=True)
+            mb = self.decode_max_batch
+            print(f"TensorRT fast path: {'on' if self.trt_fast else 'off'}"
+                  + (f" (decoder batch up to {mb})" if self.trt_fast and mb > 1 else ""), flush=True)
+
+    @property
+    def decode_max_batch(self) -> int:
+        return getattr(self.sdk.decode_f3d, "max_batch", 1) if self.trt_fast else 1
 
     def set_trt_fast(self, on: bool) -> None:
         """Swap warp/decode between bench/trt_fast.py (buffers allocated once, warp -> decode stays on the GPU)
@@ -165,6 +171,13 @@ class DittoRunner:
         else:
             self.sdk.warp_f3d, self.sdk.decode_f3d = self._core_render
         self.trt_fast = bool(on)
+        # threaded pipeline: with a batched decoder engine, the decode thread takes every frame already queued
+        # (instance attribute, so it is in place before StreamSDK.setup() starts the threads)
+        if self.decode_max_batch > 1:
+            import types
+            self.sdk._decode_f3d_worker = types.MethodType(_batched_decode_worker, self.sdk)
+        else:
+            self.sdk.__dict__.pop("_decode_f3d_worker", None)
 
     # ------------------------------------------------------------------ geometry
     @property
@@ -355,6 +368,8 @@ class DittoRunner:
 
     def _render(self, items, stages: dict) -> np.ndarray:
         """motion_stitch -> warp -> decode -> putback for each frame (Ditto's worker bodies, in order)."""
+        if self.decode_max_batch > 1:
+            return self._render_batched(items, stages)
         sdk, si = self.sdk, self.sdk.source_info
         frames = []
         for frame_idx, x_d_info, ctrl in items:
@@ -372,6 +387,32 @@ class DittoRunner:
             stages["warp"] += t2 - t1
             stages["decode"] += t3 - t2
             stages["putback"] += t4 - t3
+        if not frames:
+            h, w = si["img_rgb_lst"][0].shape[:2]
+            return np.zeros((0, h, w, 3), np.uint8)
+        return np.stack(frames)
+
+    def _render_batched(self, items, stages: dict) -> np.ndarray:
+        """Same as _render, but the decoder runs once for the whole chunk (batched TensorRT engine)."""
+        sdk, si = self.sdk, self.sdk.source_info
+        feats = []
+        for frame_idx, x_d_info, ctrl in items:
+            t0 = time.perf_counter()
+            x_s, x_d = sdk.motion_stitch(si["x_s_info_lst"][frame_idx], x_d_info, **ctrl)
+            t1 = time.perf_counter()
+            feats.append(sdk.warp_f3d(si["f_s_lst"][frame_idx], x_s, x_d))
+            t2 = time.perf_counter()
+            stages["stitch"] += t1 - t0
+            stages["warp"] += t2 - t1
+        t0 = time.perf_counter()
+        imgs = sdk.decode_f3d.decode_batch(feats) if feats else []
+        stages["decode"] += time.perf_counter() - t0
+        frames = []
+        for (frame_idx, _, _), img in zip(items, imgs):
+            t0 = time.perf_counter()
+            res = sdk.putback(si["img_rgb_lst"][frame_idx], img, si["M_c2o_lst"][frame_idx])
+            frames.append(res.copy())
+            stages["putback"] += time.perf_counter() - t0
         if not frames:
             h, w = si["img_rgb_lst"][0].shape[:2]
             return np.zeros((0, h, w, 3), np.uint8)
@@ -498,6 +539,36 @@ class DittoRunner:
                  "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", str(out_path)],
                 check=True,
             )
+
+
+def _batched_decode_worker(sdk) -> None:
+    """Drop-in for StreamSDK._decode_f3d_worker: takes the first queued frame (waiting like Ditto does), then every
+    frame already waiting, up to the decoder's max batch, and decodes them in one call. Order is kept; the end marker
+    (None) is passed on after the frames before it."""
+    import queue
+    dec = sdk.decode_f3d
+    mb = getattr(dec, "max_batch", 1)
+    while not sdk.stop_event.is_set():
+        try:
+            item = sdk.decode_f3d_queue.get(timeout=1)
+        except queue.Empty:
+            continue
+        items = [item]
+        while item is not None and len(items) < mb:
+            try:
+                item = sdk.decode_f3d_queue.get_nowait()
+            except queue.Empty:
+                break
+            items.append(item)
+        end = items[-1] is None
+        frames = [it for it in items if it is not None]
+        if frames:
+            imgs = dec.decode_batch([f_3d for _, f_3d in frames]) if mb > 1 else [dec(f) for _, f in frames]
+            for (frame_idx, _), img in zip(frames, imgs):
+                sdk.putback_queue.put([frame_idx, img])
+        if end:
+            sdk.putback_queue.put(None)
+            break
 
 
 def _load_trt_plugins() -> None:
