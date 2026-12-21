@@ -154,7 +154,8 @@ class GenOpts(BaseModel):
     steps: int = 10
     ns_steps: int = 50
     face_crop: float | None = None  # face ratio; None = use the image as is
-    liveliness: bool = False  # our c3 blinks + head multipliers
+    liveliness: bool = False  # our blinks + head motion (preset below)
+    preset: str = "c4"  # c4 (calmer blinks per photo, head auto-gain) | c3 (original)
     eye_scale: float = 0.5
     lip: float = 1.0
     relax: float = 0.0
@@ -168,7 +169,8 @@ def configure(req: GenOpts) -> dict:
     size = pick(req.size, SIZES, 1920, "size")
     lip, relax = min(2.0, max(0.5, float(req.lip))), min(1.0, max(0.0, float(req.relax)))
     if req.liveliness:
-        r.liveliness = {"eyes": True, "head": True, "scale": min(2.0, max(0.1, float(req.eye_scale))), "lip": lip, "relax": relax}
+        r.liveliness = {"eyes": True, "head": True, "scale": min(2.0, max(0.1, float(req.eye_scale))), "lip": lip, "relax": relax,
+                        "preset": req.preset if req.preset in ("c3", "c4") else "c4"}
     elif lip != 1.0 or relax:
         r.liveliness = {"eyes": False, "head": False, "lip": lip, "relax": relax}
     else:

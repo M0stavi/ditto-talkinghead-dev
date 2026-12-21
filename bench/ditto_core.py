@@ -267,9 +267,11 @@ class DittoRunner:
             live = Liveliness(seed=zlib.crc32((live_seed or image).encode()), **self.liveliness)
             extra.update(live.setup_kwargs())
         kw = self._merged_kwargs(extra)
+        self.sdk.motion_stitch = getattr(self.sdk.motion_stitch, "_ms", self.sdk.motion_stitch)  # undo a previous proxy
         self._setup_components(source_info, kw, online)
         if live:
             live.attach(self.sdk.motion_stitch, source_info)
+            self.sdk.motion_stitch = _StitchProxy(self.sdk.motion_stitch, live)
         if n_frames:
             self.sdk.setup_Nd(n_frames)
 
@@ -609,19 +611,21 @@ class _CachedRegistrar:
 
 
 class _StitchProxy:
-    """Stands in for StreamSDK.motion_stitch in threaded mode, so the liveliness 'relax' offset can be set the moment
-    Ditto's audio2motion thread sets d0. Everything else is forwarded unchanged."""
+    """Stands in for StreamSDK.motion_stitch when liveliness is on: sets the 'relax' offset the moment d0 exists (in
+    threaded mode Ditto's audio2motion thread sets it) and lets liveliness adjust each frame's motion (c4 head gain)
+    before MotionStitch runs. Everything else is forwarded unchanged."""
 
     def __init__(self, ms, live):
         object.__setattr__(self, "_ms", ms)
         object.__setattr__(self, "_live", live)
         object.__setattr__(self, "_relaxed", False)
 
-    def __call__(self, *a, **kw):
+    def __call__(self, x_s_info, x_d_info, **kw):
+        x_d_info = self._live.pre_stitch(self._ms, x_s_info, x_d_info)
         if not self._relaxed and self._ms.d0 is not None:
             self._live.on_d0(self._ms)
             object.__setattr__(self, "_relaxed", True)
-        return self._ms(*a, **kw)
+        return self._ms(x_s_info, x_d_info, **kw)
 
     def __getattr__(self, name):
         return getattr(self._ms, name)

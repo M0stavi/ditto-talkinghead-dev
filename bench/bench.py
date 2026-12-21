@@ -220,7 +220,8 @@ def main():
     ap.add_argument("--overlap", type=int, default=70, help="online LMDM overlap; chunk = 80 - overlap frames")
     ap.add_argument("--ns_steps", type=int, default=50, help="non-stream DDIM steps (released offline cfg: 50)")
     ap.add_argument("--size", type=int, default=1920, help="max output side (Ditto max_size); 1920 = photo size")
-    ap.add_argument("--liveliness", default="off", choices=["off", "c3"], help="c3 = our blinks + head multipliers")
+    ap.add_argument("--liveliness", default="off", choices=["off", "c3", "c4"],
+                    help="c3 = our blinks + head multipliers; c4 = calmer blinks per photo + head auto-gain")
     ap.add_argument("--eye_scale", type=float, default=0.5)
     ap.add_argument("--lip", type=float, default=1.0)
     ap.add_argument("--relax", type=float, default=0.0)
@@ -242,8 +243,9 @@ def main():
     tmpdir.mkdir(parents=True, exist_ok=True)
 
     live = None
-    if args.liveliness == "c3":
-        live = {"eyes": True, "head": True, "scale": args.eye_scale, "lip": args.lip, "relax": args.relax}
+    if args.liveliness in ("c3", "c4"):
+        live = {"eyes": True, "head": True, "scale": args.eye_scale, "lip": args.lip, "relax": args.relax,
+                "preset": args.liveliness}
     elif args.lip != 1.0 or args.relax:
         live = {"eyes": False, "head": False, "lip": args.lip, "relax": args.relax}
     idle_before = devutil.Monitor(devutil.pick_device(args.device)).snapshot()  # GPU memory before loading
