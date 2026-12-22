@@ -52,8 +52,10 @@ python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https
   - `BACKENDS`: `pytorch` → `ditto_pytorch` + `v0.4_hubert_cfg_pytorch.pkl`; `trt` → `ditto_trt_Ampere_Plus`
     (or `DITTO_TRT_DIR`) + `v0.4_hubert_cfg_trt_online.pkl`.
 - `bench/liveliness.py`: optional liveliness (speech-linked blinks, head motion, lip ×, lip relax). Off by default.
-  Presets: `c3` (original: many blinks, yaw ×2 / roll ×6) and `c4` (UI default: ~19 blinks/min, depth per photo,
-  head auto-gain in degrees with soft limits; measured with `bench/tools/motion_quality.py`).
+  Presets: `c3` (original: many blinks, yaw ×2 / roll ×6), `c4` (~19 blinks/min, depth per photo, head auto-gain in
+  degrees with soft limits; looked rigid) and `c5` (UI default: c4 blinks, head keeps its turns, gain frozen after
+  ~4 s, higher targets). `head_amount` (UI slider, `--head_amount`) scales head motion. Measured with
+  `bench/tools/motion_quality.py`.
 - `bench/devutil.py`: device pick (`DITTO_DEVICE`, else cuda → mps → cpu), sync, memory/NVML monitor (GPU index 0).
 - `bench/bench.py`: modes nonstream, stream, stream_threaded, realtime, realtime_serial, realtime_threaded →
   `bench/results/<tag>.json` (committed), videos in `bench/outputs/<tag>/` (gitignored).

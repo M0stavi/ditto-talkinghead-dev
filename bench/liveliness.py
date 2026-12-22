@@ -17,6 +17,13 @@ Presets:
          - head: no fixed multipliers. Yaw/pitch/roll are handled in degrees: deviation from a slow running centre
            (starts at d0, ~4 s), automatic gain toward a target spread (yaw 2.2, pitch 1.5, roll 0.8 deg std), and a
            soft limit (tanh; yaw 8, pitch 6, roll 3 deg). The result is written back as 66-bin logits.
+  * c5 : c4 blinks; head looked rigid in c4, because the ~4 s running centre pulled every held turn back to the photo
+         pose and the ~3 s running gain flattened emphasis. c5 keeps turns (centre starts at d0 and follows only
+         very slowly, ~15 s), measures the gain over the first ~4 s of the turn and then freezes it (per photo, but
+         emphasis keeps its ups and downs), and aims higher: yaw 3.0, pitch 2.0, roll 1.2 deg std, soft limits
+         12 / 8 / 4 deg.
+  head_amount (all presets, default 1): scales the head motion. c4/c5: targets, gain limits and soft limits;
+         c3: the pose multipliers (yaw 2 x amount, ...).
 
 Streaming: the schedule is recomputed from the audio received so far on every chunk, and only frames not rendered
 yet are (re)written, so it never needs future audio. Non-stream: computed once from the whole clip.
@@ -43,6 +50,9 @@ EYE_C4 = dict(onset_thr=0.12, half_gap=75, half_mu=1.0, half_sd=0.35, half_min=0
               full_gap=140, full_period=200, half_full_sep=30)
 # c4 head: target std (deg) of the deviation from the running centre, gain limits, soft limit (deg)
 HEAD_C4 = {"yaw": (2.2, 0.5, 1.6, 8.0), "pitch": (1.5, 0.6, 1.4, 6.0), "roll": (0.8, 0.5, 2.0, 3.0)}
+# c5 head: same layout; centre follows at 1/C5_CENTRE per frame, gain measured over the first C5_GAIN_FRAMES
+HEAD_C5 = {"yaw": (3.0, 0.6, 2.0, 12.0), "pitch": (2.0, 0.6, 1.8, 8.0), "roll": (1.2, 0.6, 2.5, 4.0)}
+C5_CENTRE, C5_GAIN_FRAMES = 375.0, 100
 EYE_OPEN_REF = 1.0  # Ditto eye_open of a "typical" photo (avatars 1-15: 0.81-1.43, median ~0.95)
 _BINS = np.arange(66, dtype=np.float32)
 
@@ -115,25 +125,32 @@ def eye_schedule(n, y, seed, p=None):
 
 class Liveliness:
     def __init__(self, seed: int = 0, eyes: bool = True, head: bool = True, scale: float = 0.5, lip: float = 1.0,
-                 relax: float = 0.0, preset: str = "c3"):
-        """scale: eye strength (0.5 suits avatars 1-3). lip: lip multiplier. relax: 0-1. preset: c3 | c4."""
-        if preset not in ("c3", "c4"):
+                 relax: float = 0.0, preset: str = "c3", head_amount: float = 1.0):
+        """scale: eye strength (0.5 suits avatars 1-3). lip: lip multiplier. relax: 0-1. preset: c3 | c4 | c5.
+        head_amount: head motion scale (1 = preset as tuned)."""
+        if preset not in ("c3", "c4", "c5"):
             raise ValueError(f"unknown liveliness preset {preset!r}")
         self.seed, self.eyes, self.head = int(seed), bool(eyes), bool(head)
         self.scale, self.lip, self.relax = float(scale), float(lip), float(relax)
         self.preset = preset
-        self.eye_rules = EYE_C4 if preset == "c4" else EYE_C3
-        self.head_gain = self.head and preset == "c4"
+        self.head_amount = float(np.clip(head_amount, 0.1, 3.0))
+        self.eye_rules = EYE_C3 if preset == "c3" else EYE_C4
+        self.head_gain = self.head and preset in ("c4", "c5")
         self.eye_norm = 1.0
         self.ms = None
         self.eye_arr = None
         self.lip_dist = None
-        self.hstate = {}  # c4 head: axis -> [centre, variance, frames seen]
+        self.hstate = {}  # c4/c5 head: axis -> [centre, variance, frames seen]
 
     def setup_kwargs(self) -> dict:
         kw = {}
         if self.head or self.lip != 1.0:
-            head = dict(HEAD_C3) if (self.head and not self.head_gain) else {k: 1.0 for k in HEAD_C3}
+            if self.head and not self.head_gain:
+                head = dict(HEAD_C3)
+                for k in ("pitch", "yaw", "roll"):
+                    head[k] *= self.head_amount
+            else:
+                head = {k: 1.0 for k in HEAD_C3}
             head["exp"] = self.lip
             kw["use_d_keys"] = head
         if self.eyes:
@@ -145,7 +162,7 @@ class Liveliness:
         self.ms = motion_stitch
         self.x_s_exp = source_info["x_s_info_lst"][0]["exp"]
         self.hstate = {}
-        if self.preset == "c4" and source_info.get("eye_open_lst"):
+        if self.preset != "c3" and source_info.get("eye_open_lst"):
             eo = float(np.mean(source_info["eye_open_lst"][0]))
             self.eye_norm = float(np.clip(eo / EYE_OPEN_REF, 0.8, 1.2))
         if self.eyes:
@@ -162,7 +179,7 @@ class Liveliness:
         self.eye_arr[emitted:n] = (sched[emitted:n, None] * (self.scale * self.eye_norm)) * DIR[None]
 
     def pre_stitch(self, ms, x_s_info, x_d_info):
-        """c4 head: runs on every frame just before MotionStitch. Returns x_d_info with pitch/yaw/roll replaced so that
+        """c4/c5 head: runs on every frame just before MotionStitch. Returns x_d_info with pitch/yaw/roll replaced so that
         MotionStitch's relative mixing (x_s + (x_d - d0), multipliers 1) yields the gained, limited pose."""
         if not self.head_gain:
             return x_d_info
@@ -170,16 +187,24 @@ class Liveliness:
             ms.d0 = copy.deepcopy(x_d_info)
         d0 = ms.d0
         out = dict(x_d_info)
-        for k, (tgt, lo, hi, lim) in HEAD_C4.items():
+        c5, amt = self.preset == "c5", self.head_amount
+        for k, (tgt, lo, hi, lim) in (HEAD_C5 if c5 else HEAD_C4).items():
             d = _deg(x_d_info[k])
             st = self.hstate.get(k)
             if st is None:
                 st = self.hstate[k] = [_deg(d0[k]), tgt * tgt, 0]
             st[2] += 1
-            st[0] += (d - st[0]) / min(100.0, 10.0 + st[2])  # slow running centre (~4 s), quick at the start
-            dev = d - st[0]
-            st[1] += (dev * dev - st[1]) / min(75.0, 10.0 + st[2])  # running variance (~3 s)
-            g = float(np.clip(tgt / np.sqrt(st[1] + 1e-6), lo, hi))
+            if c5:
+                st[0] += (d - st[0]) / C5_CENTRE  # very slow centre (~15 s): held turns stay
+                dev = d - st[0]
+                if st[2] <= C5_GAIN_FRAMES:  # gain from the first ~4 s of the turn, then frozen
+                    st[1] += (dev * dev - st[1]) / (10.0 + st[2])
+            else:
+                st[0] += (d - st[0]) / min(100.0, 10.0 + st[2])  # slow running centre (~4 s), quick at the start
+                dev = d - st[0]
+                st[1] += (dev * dev - st[1]) / min(75.0, 10.0 + st[2])  # running variance (~3 s)
+            g = amt * float(np.clip(tgt / np.sqrt(st[1] + 1e-6), lo, hi))
+            lim = lim * amt
             want = _deg(x_s_info[k]) + lim * np.tanh(g * dev / lim)
             out[k] = d0[k] + (_logits(want) - x_s_info[k])
         return out
