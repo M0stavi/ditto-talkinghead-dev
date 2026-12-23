@@ -127,6 +127,8 @@ class DittoRunner:
         self.device = devutil.pick_device(device)
         self.backend = backend
         cfg_name, data_dir = BACKENDS[backend]
+        if backend == "trt":  # read now, not at import: ui_server loads bench/.env after importing this module
+            data_dir = os.environ.get("DITTO_TRT_DIR", data_dir)
         self.cfg_pkl, self.data_root = str(CFG_DIR / cfg_name), str(CKPT / data_dir)
         if not Path(self.data_root).exists():
             raise FileNotFoundError(f"{self.data_root} missing (see docs/MAC_SETUP.md / BENCHMARK.md)")

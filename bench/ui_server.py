@@ -6,6 +6,7 @@ python bench/ui_server.py --backend trt --scheme https     # 4090; scheme/port/d
 bench/.env (gitignored, see bench/.env.example):
   DITTO_UI_SCHEME=https|http   DITTO_UI_PORT=8075   DITTO_UI_DOMAIN=<your domain>
   DITTO_UI_SSL_CERT=<full-chain cert>   DITTO_UI_SSL_KEY=<private key>
+  DITTO_UI_ACCESS_CODE=<code>   optional: visitors must enter it once (cookie, 30 days); empty = open
 """
 from __future__ import annotations
 
@@ -13,6 +14,8 @@ import argparse
 import asyncio
 import bisect
 import concurrent.futures
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -24,6 +27,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -33,7 +37,7 @@ import numpy as np  # noqa: E402
 import uvicorn  # noqa: E402
 from ditto_core import BENCH, DittoRunner  # noqa: E402
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile  # noqa: E402
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse  # noqa: E402
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
@@ -58,6 +62,71 @@ server_cfg: dict = {}
 SIZES = (1920, 512)  # max output side: 1920 = keep the photo size
 STEPS = (5, 10, 20)  # online LMDM DDIM steps (released online cfg: 10)
 NS_STEPS = (10, 25, 50)  # offline DDIM steps (released offline cfg: 50)
+
+
+# ---- optional access code (DITTO_UI_ACCESS_CODE / --access_code) ----
+ACCESS = {"token": "", "secure": False}  # token = sha256 of the code; set in main()
+ACCESS_COOKIE = "ditto_access"
+_fails: dict[str, list[float]] = {}  # client ip -> recent wrong-code times
+LOGIN_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ditto</title><style>body{background:#111318;color:#e6e6e6;font:16px system-ui;display:flex;height:100vh;margin:0;
+align-items:center;justify-content:center}form{background:#1a1d24;padding:28px;border-radius:12px;border:1px solid #2a2e37;width:280px}
+input{width:100%;box-sizing:border-box;padding:10px;margin:12px 0;border-radius:8px;border:1px solid #333;background:#0f1115;color:#eee}
+button{width:100%;padding:10px;border:0;border-radius:8px;background:#5b9cf5;color:#fff;font-weight:600}.e{color:#f77;font-size:14px}</style>
+</head><body><form method="post" action="/login"><b>Ditto demo</b><input type="password" name="code" placeholder="Access code" autofocus>
+<button>Enter</button>{msg}</form></body></html>"""
+
+
+def _token(code: str) -> str:
+    return hashlib.sha256(f"ditto-ui:{code}".encode()).hexdigest()
+
+
+class AccessGate:
+    """Plain ASGI middleware (not @app.middleware): leaves streaming responses and disconnect detection untouched."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        tok = ACCESS["token"]
+        if scope["type"] != "http" or not tok or scope["path"] == "/login":
+            return await self.app(scope, receive, send)
+        req = Request(scope)
+        if hmac.compare_digest(req.cookies.get(ACCESS_COOKIE, ""), tok):
+            return await self.app(scope, receive, send)
+        if scope["method"] == "GET" and scope["path"] == "/":
+            resp = RedirectResponse("/login", status_code=303)
+        else:
+            resp = JSONResponse({"detail": "access code required"}, status_code=401)
+        await resp(scope, receive, send)
+
+
+app.add_middleware(AccessGate)
+
+
+@app.get("/login")
+def login_page():
+    return HTMLResponse(LOGIN_HTML.replace("{msg}", ""))
+
+
+@app.post("/login")
+async def login(request: Request):
+    ip = request.client.host if request.client else "?"
+    now = time.time()
+    recent = [t for t in _fails.get(ip, []) if now - t < 600]
+    if len(recent) >= 10:  # 10 wrong codes in 10 min -> wait
+        return HTMLResponse(LOGIN_HTML.replace("{msg}", '<div class="e">Too many attempts. Try again in a few minutes.</div>'), 429)
+    code = parse_qs((await request.body()).decode("utf-8", "replace")).get("code", [""])[0]
+    if ACCESS["token"] and hmac.compare_digest(_token(code), ACCESS["token"]):
+        _fails.pop(ip, None)
+        r = RedirectResponse("/", status_code=303)
+        r.set_cookie(ACCESS_COOKIE, ACCESS["token"], max_age=30 * 86400, httponly=True, samesite="lax",
+                     secure=ACCESS["secure"])
+        return r
+    _fails[ip] = recent + [now]
+    log(f"access: wrong code from {ip}")
+    await asyncio.sleep(1)
+    return HTMLResponse(LOGIN_HTML.replace("{msg}", '<div class="e">Wrong code.</div>'), 401)
 
 
 def load_env(path: Path) -> None:
@@ -573,11 +642,19 @@ def main():
     ap.add_argument("--device", default=None)
     ap.add_argument("--overlap", type=int, default=70, help="chunk = 80 - overlap frames (fixed per server)")
     ap.add_argument("--no_warmup", action="store_true")
+    ap.add_argument("--access_code", default=env("DITTO_UI_ACCESS_CODE", ""),
+                    help="visitors must enter this once (default: DITTO_UI_ACCESS_CODE; empty = no code)")
     args = ap.parse_args()
     cert, key = env("DITTO_UI_SSL_CERT", ""), env("DITTO_UI_SSL_KEY", "")
     scheme = args.scheme or ("https" if cert and key else "http")
     if scheme == "https" and not (cert and key and Path(cert).is_file() and Path(key).is_file()):
         sys.exit("https needs readable DITTO_UI_SSL_CERT and DITTO_UI_SSL_KEY (bench/.env); or use --scheme http")
+
+    ACCESS["token"] = _token(args.access_code) if args.access_code else ""
+    ACCESS["secure"] = scheme == "https"
+    if not args.access_code and args.host not in ("127.0.0.1", "localhost"):
+        print("WARNING: no access code and the UI listens on all interfaces: anyone who can reach it can use the GPU",
+              flush=True)
 
     runner = DittoRunner(backend=args.backend, device=args.device, overlap=args.overlap)
     t = time.perf_counter()
@@ -599,7 +676,7 @@ def main():
                   "load_s": runner.load_seconds, "warmup_s": time.perf_counter() - t}
     print(f"ready: {server_cfg}", flush=True)
     host = env("DITTO_UI_DOMAIN") or ("localhost" if scheme == "http" else "<host>")
-    print(f"URL: {scheme}://{host}:{args.port}/", flush=True)
+    print(f"URL: {scheme}://{host}:{args.port}/" + ("  (access code on)" if args.access_code else ""), flush=True)
     ssl = {"ssl_certfile": cert, "ssl_keyfile": key} if scheme == "https" else {}
     uvicorn.run(app, host=args.host, port=args.port, log_level="info", timeout_keep_alive=330, **ssl)
 

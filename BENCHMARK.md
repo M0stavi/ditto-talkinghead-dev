@@ -69,7 +69,9 @@ side, 1920 = photo size), `--liveliness c3`, `--lip`, `--relax`, `--repeats`, `-
   liveliness (c3) toggle, lip × and lip relax; "feed audio at real-time speed" to simulate live TTS.
 - Live playback through MediaSource (fMP4 per chunk); TTFA, first frame on screen, latency p50, RTF, chunk log.
 - Settings: `bench/.env` (copy `bench/.env.example`): `DITTO_UI_SCHEME`, `DITTO_UI_PORT`, `DITTO_UI_DOMAIN`,
-  `DITTO_UI_SSL_CERT`, `DITTO_UI_SSL_KEY`. Mic needs https, or http on localhost.
+  `DITTO_UI_SSL_CERT`, `DITTO_UI_SSL_KEY`, `DITTO_TRT_DIR`, `DITTO_UI_ACCESS_CODE`. Mic needs https, or http on localhost.
+- Public link: set `DITTO_UI_ACCESS_CODE` (or `--access_code`); visitors enter it once (30-day cookie, 10 wrong tries
+  per 10 min per IP). Start with `--host 0.0.0.0` and https, e.g. `https://<domain>:8075`.
 
 ## Results: Mac M5 Pro (PyTorch + MPS)
 

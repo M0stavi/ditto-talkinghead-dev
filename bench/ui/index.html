@@ -128,7 +128,8 @@ const label=r=>{const c=r.config;return `${c.backend}/${c.device} · ${c.steps} 
 const kpi=(l,v,s='')=>`<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
 
 async function loadBench(){
-  [RES,INFO]=await Promise.all([fetch('/api/results').then(r=>r.json()),fetch('/api/info').then(r=>r.json())]);
+  const r0=await fetch('/api/info');if(r0.status===401){location.href='/login';return}
+  [RES,INFO]=await Promise.all([fetch('/api/results').then(r=>r.json()),r0.json()]);
   const s=INFO.server; $('#srv').textContent=`Live server: ${s.gpu} · ${s.backend} · chunk ${s.chunk_frames} frames (${s.chunk_seconds} s) · ${s.fps} fps`;
   if(!RES.length){$('#cfgTable').innerHTML='<tr><td>No results yet</td></tr>';return}
   const best=RES.reduce((a,b)=>a.summary.stream.rtf<b.summary.stream.rtf?a:b);
