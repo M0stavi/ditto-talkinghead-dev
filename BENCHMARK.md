@@ -66,7 +66,7 @@ side, 1920 = photo size), `--liveliness c3`, `--lip`, `--relax`, `--repeats`, `-
 - **Benchmark tab:** KPI tiles, config table, stage-breakdown bars, per-clip table, stream vs non-stream sample videos.
 - **Generate tab:** Stream / Non-stream / Echo (mic) modes; stream engine threaded / stepwise; avatar 1–3 or an uploaded photo (optional face crop);
   bench clip, uploaded audio or mic recording; online steps 5/10/20, offline steps 10/25/50, output size,
-  liveliness (c3) toggle, lip × and lip relax; "feed audio at real-time speed" to simulate live TTS.
+  liveliness (c3/c4/c5) toggle, head smoothing (`smo_k_d` 1/3/5/7/9), lip × and lip relax; "feed audio at real-time speed" to simulate live TTS.
 - Live playback through MediaSource (fMP4 per chunk); TTFA, first frame on screen, latency p50, RTF, chunk log.
 - Settings: `bench/.env` (copy `bench/.env.example`): `DITTO_UI_SCHEME`, `DITTO_UI_PORT`, `DITTO_UI_DOMAIN`,
   `DITTO_UI_SSL_CERT`, `DITTO_UI_SSL_KEY`, `DITTO_TRT_DIR`, `DITTO_UI_ACCESS_CODE`. Mic needs https, or http on localhost.

@@ -62,6 +62,7 @@ server_cfg: dict = {}
 SIZES = (1920, 512)  # max output side: 1920 = keep the photo size
 STEPS = (5, 10, 20)  # online LMDM DDIM steps (released online cfg: 10)
 NS_STEPS = (10, 25, 50)  # offline DDIM steps (released offline cfg: 50)
+SMO_K_D = (1, 3, 5, 7, 9)  # head-pose smoothing window in frames (released cfg: 3)
 
 
 # ---- optional access code (DITTO_UI_ACCESS_CODE / --access_code) ----
@@ -226,6 +227,7 @@ class GenOpts(BaseModel):
     liveliness: bool = False  # our blinks + head motion (preset below)
     preset: str = "c5"  # c5 (c4 blinks, livelier head that keeps turns) | c4 (calmer blinks per photo, head auto-gain) | c3 (original)
     head_amount: float = 1.0  # head motion scale, 0.5-2
+    smo_k_d: int = 3  # head-pose smoothing (frames), works with or without liveliness
     eye_scale: float = 0.5
     lip: float = 1.0
     relax: float = 0.0
@@ -236,6 +238,7 @@ def configure(req: GenOpts) -> dict:
     r = runner
     r.steps = pick(req.steps, STEPS, 10, "steps")
     r.ns_steps = pick(req.ns_steps, NS_STEPS, 50, "ns_steps")
+    r.smo_k_d = pick(req.smo_k_d, SMO_K_D, 3, "smo_k_d")
     size = pick(req.size, SIZES, 1920, "size")
     lip, relax = min(2.0, max(0.5, float(req.lip))), min(1.0, max(0.0, float(req.relax)))
     if req.liveliness:
@@ -246,7 +249,7 @@ def configure(req: GenOpts) -> dict:
         r.liveliness = {"eyes": False, "head": False, "lip": lip, "relax": relax}
     else:
         r.liveliness = None
-    return {"size": size, "steps": r.steps, "ns_steps": r.ns_steps, "liveliness": r.liveliness}
+    return {"size": size, "steps": r.steps, "ns_steps": r.ns_steps, "smo_k_d": r.smo_k_d, "liveliness": r.liveliness}
 
 
 # ---------------------------------------------------------------- API

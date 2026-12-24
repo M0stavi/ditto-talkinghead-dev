@@ -121,9 +121,11 @@ class Turn:
 class DittoRunner:
     def __init__(self, backend: str = "pytorch", device: str | None = None, steps: int = 10, overlap: int = 70,
                  emo: int = 4, seed: int = 42, max_size: int = 1920, ns_steps: int = 50, ns_overlap: int = 10,
-                 liveliness: dict | None = None):
+                 liveliness: dict | None = None, smo_k_d: int = 3):
         """steps/overlap: online LMDM (released online cfg: 10 / 70). ns_steps/ns_overlap: offline path
-        (released offline cfg: 50 / 10). liveliness: None (plain Ditto) or kwargs for liveliness.Liveliness."""
+        (released offline cfg: 50 / 10). liveliness: None (plain Ditto) or kwargs for liveliness.Liveliness.
+        smo_k_d: Ditto's moving average over the predicted head pose (scale, pitch, yaw, roll, translation; not lips or
+        eyes), in frames; released cfg 3, 1 = off. Centred on frames the LMDM window already holds: no added latency."""
         self.device = devutil.pick_device(device)
         self.backend = backend
         cfg_name, data_dir = BACKENDS[backend]
@@ -136,6 +138,9 @@ class DittoRunner:
         if not 0 < 80 - self.overlap <= 80 or self.overlap < 1:
             raise ValueError("overlap must be in 1..79")
         self.emo, self.seed, self.max_size = emo, int(seed), int(max_size)
+        self.smo_k_d = int(smo_k_d)
+        if not 1 <= self.smo_k_d <= 25:
+            raise ValueError("smo_k_d must be in 1..25")
         self.liveliness = liveliness
         self.sr, self.fps = SR, FPS
 
@@ -197,7 +202,7 @@ class DittoRunner:
     def config(self) -> dict:
         return {"backend": self.backend, "device": self.device, "steps": self.steps, "overlap": self.overlap,
                 "chunk_frames": self.slice_frames, "chunk_seconds": self.slice_seconds, "ns_steps": self.ns_steps,
-                "ns_overlap": self.ns_overlap, "emo": self.emo, "seed": self.seed, "max_size": self.max_size,
+                "ns_overlap": self.ns_overlap, "emo": self.emo, "seed": self.seed, "max_size": self.max_size, "smo_k_d": self.smo_k_d,
                 "liveliness": self.liveliness, "fps": self.fps, "trt_fast": self.trt_fast}
 
     # ------------------------------------------------------------------ helpers
@@ -261,7 +266,7 @@ class DittoRunner:
         source_info = self._source_info(image, int(size or self.max_size))
         seed_everything(self.seed)
 
-        extra = {"online_mode": online, "N_d": -1}
+        extra = {"online_mode": online, "N_d": -1, "smo_k_d": self.smo_k_d}
         extra["overlap_v2"], extra["sampling_timesteps"] = (self.overlap, self.steps) if online else (self.ns_overlap, self.ns_steps)
         live = None
         if self.liveliness:
@@ -668,7 +673,7 @@ class ThreadedTurn:
         sdk.motion_stitch = getattr(sdk.motion_stitch, "_ms", sdk.motion_stitch)  # undo a previous proxy
         sdk.setup(str(image), str(BENCH / "runtime" / "_threaded.mp4"), emo=runner.emo, online_mode=True,
                   overlap_v2=runner.overlap, sampling_timesteps=runner.steps, max_size=int(size or runner.max_size),
-                  **extra)
+                  smo_k_d=runner.smo_k_d, **extra)
         sdk.writer.close()
         Path(sdk.tmp_output_path).unlink(missing_ok=True)
         sdk.writer_pbar.disable = True

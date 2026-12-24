@@ -223,6 +223,8 @@ def main():
     ap.add_argument("--liveliness", default="off", choices=["off", "c3", "c4", "c5"],
                     help="c3 = our blinks + head multipliers; c4 = calmer blinks per photo + head auto-gain; "
                          "c5 = c4 blinks + livelier head that keeps turns")
+    ap.add_argument("--smo_k_d", type=int, default=3,
+                    help="Ditto head-pose smoothing window in frames (released cfg 3, 1 = off); combines with --liveliness")
     ap.add_argument("--head_amount", type=float, default=1.0, help="liveliness head motion scale (1 = as tuned)")
     ap.add_argument("--eye_scale", type=float, default=0.5)
     ap.add_argument("--lip", type=float, default=1.0)
@@ -252,7 +254,7 @@ def main():
         live = {"eyes": False, "head": False, "lip": args.lip, "relax": args.relax}
     idle_before = devutil.Monitor(devutil.pick_device(args.device)).snapshot()  # GPU memory before loading
     r = DittoRunner(backend=args.backend, device=args.device, steps=args.steps, overlap=args.overlap,
-                    ns_steps=args.ns_steps, max_size=args.size, liveliness=live)
+                    ns_steps=args.ns_steps, max_size=args.size, liveliness=live, smo_k_d=args.smo_k_d)
     dev = r.device
     mon = devutil.Monitor(dev)
     idle = idle_before

@@ -98,6 +98,8 @@ p.note{color:var(--mut);margin:10px 0 0;font-size:12.5px}
       <div class="seg" id="stepSel"><button data-v="5">5</button><button class="on" data-v="10">10</button><button data-v="20">20</button></div>
       <label>Non-stream: denoising steps (released offline setting: 50)</label>
       <div class="seg" id="nsStepSel"><button data-v="10">10</button><button data-v="25">25</button><button class="on" data-v="50">50</button></div>
+      <label>Head smoothing: average head pose over N frames (Ditto default 3; higher = calmer, softer nods; 1 = off). Works with or without liveliness</label>
+      <div class="seg" id="smoSel"><button data-v="1">1</button><button class="on" data-v="3">3</button><button data-v="5">5</button><button data-v="7">7</button><button data-v="9">9</button></div>
       <div class="chk"><input type="checkbox" id="live"><span>Liveliness: speech-linked blinks + head motion</span></div>
       <div class="hidden" id="liveOpts"><label>Preset: c5 = c4 blinks + livelier head that keeps its turns; c4 = calmer blinks fitted to the photo + head motion auto-scaled to a natural range; c3 = original (more blinks, yaw ×2, roll ×6)</label>
         <div class="seg" id="presetSel"><button class="on" data-v="c5">c5</button><button data-v="c4">c4</button><button data-v="c3">c3</button></div>
@@ -124,7 +126,7 @@ p.note{color:var(--mut);margin:10px 0 0;font-size:12.5px}
 const $=s=>document.querySelector(s), f3=x=>x==null||isNaN(x)?'–':(+x).toFixed(3), ms=x=>x==null||isNaN(x)?'–':Math.round(x*1000)+' ms', f1=x=>x==null||!isFinite(x)?'–':(+x).toFixed(1);
 let RES=[], INFO={};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));$('#tab-bench').classList.toggle('hidden',b.dataset.tab!=='bench');$('#tab-gen').classList.toggle('hidden',b.dataset.tab!=='gen')});
-const label=r=>{const c=r.config;return `${c.backend}/${c.device} · ${c.steps} steps · ${c.chunk_frames}f chunk · ${c.resolution}${c.liveliness?(c.liveliness.eyes?' · '+(c.liveliness.preset||'c3')+((c.liveliness.head_amount||1)!=1?' head×'+c.liveliness.head_amount:''):' · lip'):''}`};
+const label=r=>{const c=r.config;return `${c.backend}/${c.device} · ${c.steps} steps · ${c.chunk_frames}f chunk · ${c.resolution}${(c.smo_k_d||3)!=3?' · smooth '+c.smo_k_d:''}${c.liveliness?(c.liveliness.eyes?' · '+(c.liveliness.preset||'c3')+((c.liveliness.head_amount||1)!=1?' head×'+c.liveliness.head_amount:''):' · lip'):''}`};
 const kpi=(l,v,s='')=>`<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
 
 async function loadBench(){
@@ -166,12 +168,12 @@ async function xfetch(url,opts={}){
   catch(e){if(opts.signal&&opts.signal.aborted)throw e;report(`${url}: ${e.message}, retrying`);await new Promise(r=>setTimeout(r,300));return await fetch(url,opts)}}
 
 // ---------------- generate
-let PLAY_BUF=-1, ENGINE='threaded', MODE='stream', SIZE=1920, STEPS=10, NS_STEPS=50, imageId='default', rec=null, echo=null;
+let PLAY_BUF=-1, ENGINE='threaded', MODE='stream', SIZE=1920, STEPS=10, NS_STEPS=50, SMO=3, imageId='default', rec=null, echo=null;
 let PRESET='c5';
-const OPTS=()=>({size:SIZE,steps:STEPS,ns_steps:NS_STEPS,face_crop:FACE(),liveliness:$('#live').checked,preset:PRESET,head_amount:+$('#headAmt').value||1,eye_scale:+$('#eyeScale').value||0.5,lip:+$('#lip').value||1,relax:+$('#relax').value||0});
+const OPTS=()=>({size:SIZE,steps:STEPS,ns_steps:NS_STEPS,smo_k_d:SMO,face_crop:FACE(),liveliness:$('#live').checked,preset:PRESET,head_amount:+$('#headAmt').value||1,eye_scale:+$('#eyeScale').value||0.5,lip:+$('#lip').value||1,relax:+$('#relax').value||0});
 const goLabel=()=>MODE==='echo'?(echo?'■ Stop echo':'● Start echo'):'Generate';
 const seg=(sel,key,set)=>document.querySelectorAll(sel+' button').forEach(b=>b.onclick=()=>{set(b.dataset[key]);document.querySelectorAll(sel+' button').forEach(x=>x.classList.toggle('on',x===b))});
-seg('#res','s',v=>SIZE=+v);seg('#engSel','v',v=>ENGINE=v);seg('#stepSel','v',v=>STEPS=+v);seg('#nsStepSel','v',v=>NS_STEPS=+v);seg('#bufSel','v',v=>PLAY_BUF=+v);seg('#presetSel','v',v=>PRESET=v);
+seg('#res','s',v=>SIZE=+v);seg('#engSel','v',v=>ENGINE=v);seg('#stepSel','v',v=>STEPS=+v);seg('#nsStepSel','v',v=>NS_STEPS=+v);seg('#smoSel','v',v=>SMO=+v);seg('#bufSel','v',v=>PLAY_BUF=+v);seg('#presetSel','v',v=>PRESET=v);
 $('#headAmt').oninput=()=>$('#headAmtV').textContent=(+$('#headAmt').value).toFixed(1);
 $('#live').onchange=()=>$('#liveOpts').classList.toggle('hidden',!$('#live').checked);
 $('#iPrev').src='/media/default_image';

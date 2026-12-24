@@ -56,6 +56,8 @@ python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https
   degrees with soft limits; looked rigid) and `c5` (UI default: c4 blinks, head keeps its turns, gain frozen after
   ~4 s, higher targets). `head_amount` (UI slider, `--head_amount`) scales head motion. Measured with
   `bench/tools/motion_quality.py`.
+  Head smoothing `smo_k_d` (Ditto's moving average over head pose only, default 3, 1 = off; `--smo_k_d`, UI selector)
+  combines with any preset; no measurable speed or latency cost. `smo_k_s` does nothing for photo avatars.
 - `bench/devutil.py`: device pick (`DITTO_DEVICE`, else cuda → mps → cpu), sync, memory/NVML monitor (GPU index 0).
 - `bench/bench.py`: modes nonstream, stream, stream_threaded, realtime, realtime_serial, realtime_threaded →
   `bench/results/<tag>.json` (committed), videos in `bench/outputs/<tag>/` (gitignored).
