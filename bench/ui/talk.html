@@ -29,6 +29,11 @@ select{width:100%;padding:7px;border:1px solid var(--line);border-radius:8px;bac
 .tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th{color:var(--mut);font-weight:500;font-size:12px}td:first-child,th:first-child{text-align:left}
 p.note{color:var(--mut);margin:8px 0 0;font-size:12.5px}
+input[type=number],input[type=file]{width:100%;padding:7px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+input[type=range]{width:100%}.hidden{display:none}.mut{color:var(--mut);font-size:12.5px}
+.arow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+img.prev{width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
+.row2{display:flex;gap:12px}.row2>*{flex:1}
 </style>
 </head>
 <body>
@@ -52,8 +57,25 @@ p.note{color:var(--mut);margin:8px 0 0;font-size:12.5px}
     <div class="card"><h2>Settings</h2>
       <label class="chk"><input type="checkbox" id="avatarOn"> Avatar video (off = TTS audio only; the Mac renders the avatar far slower than real time)</label>
       <label>Avatar</label><select id="img"></select>
-      <label>Video size</label><div class="seg" id="size"><button data-s="512" class="on">512</button><button data-s="1920">Photo size</button></div>
-      <label class="chk"><input type="checkbox" id="live" checked> Liveliness c5 (blinks + head motion)</label>
+      <label>Or upload a photo</label><input type="file" id="iUp" accept="image/*">
+      <div class="arow"><img class="prev" id="iPrev" src="" alt="" title="Reference image"><img class="prev hidden" id="iCrop" src="" alt="" title="Face crop used for generation"></div>
+      <label class="chk"><input type="checkbox" id="fc"> Crop to face</label>
+      <div class="hidden" id="fcOpts"><label>Face ratio: bigger keeps more space around the face (1.5 to 3.0)</label>
+        <input type="number" id="fcRatio" min="1.5" max="3" step="0.1" value="2.0"><div class="mut" id="fcInfo"></div></div>
+      <label>Output size</label><div class="seg" id="size"><button data-s="1920">Photo size</button><button data-s="512" class="on">Max 512</button></div>
+      <label>LMDM denoising steps (released online setting: 10)</label>
+      <div class="seg" id="stepSel"><button data-v="5">5</button><button class="on" data-v="10">10</button><button data-v="20">20</button></div>
+      <label>Head smoothing: average head pose over N frames (Ditto default 3; higher = calmer, softer nods; 1 = off). Works with or without liveliness</label>
+      <div class="seg" id="smoSel"><button data-v="1">1</button><button class="on" data-v="3">3</button><button data-v="5">5</button><button data-v="7">7</button><button data-v="9">9</button></div>
+      <label class="chk"><input type="checkbox" id="live" checked> Liveliness: speech-linked blinks + head motion</label>
+      <div id="liveOpts"><label>Preset: c5 = c4 blinks + livelier head that keeps its turns; c4 = calmer blinks fitted to the photo + head motion auto-scaled to a natural range; c3 = original (more blinks, yaw ×2, roll ×6)</label>
+        <div class="seg" id="presetSel"><button class="on" data-v="c5">c5</button><button data-v="c4">c4</button><button data-v="c3">c3</button></div>
+        <label>Head motion × <b id="headAmtV">1.0</b> (1 = preset as tuned)</label><input type="range" id="headAmt" min="0.5" max="2" step="0.1" value="1">
+        <label>Eye strength (0.5 suits avatars 1–3)</label><input type="number" id="eyeScale" min="0.1" max="2" step="0.1" value="0.5"></div>
+      <div class="row2"><div><label>Lip motion ×</label><input type="number" id="lip" min="0.5" max="2" step="0.1" value="1.0"></div>
+        <div><label>Relax smile (0–1; for closed-lip smiling photos)</label><input type="number" id="relax" min="0" max="1" step="0.1" value="0"></div></div>
+      <label>Playback buffer: wait for this much extra video before playing (smoother, but starts later). Auto: 0.4 s, +0.4 s after each stall (max 2 s)</label>
+      <div class="seg" id="bufSel"><button data-v="0">0 s</button><button data-v="0.4">0.4 s</button><button data-v="0.8">0.8 s</button><button class="on" data-v="-1">Auto</button></div>
     </div>
   </div>
 </div>
@@ -67,19 +89,43 @@ p.note{color:var(--mut);margin:8px 0 0;font-size:12.5px}
 const $=s=>document.querySelector(s), f2=x=>x==null||!isFinite(x)?'–':(+x).toFixed(2);
 const report=msg=>{try{navigator.sendBeacon('/api/client_log',new Blob([String(msg).slice(0,1000)],{type:'text/plain'}))}catch(_){}};
 window.addEventListener('error',e=>report('talk js error: '+e.message));
-let INFO={}, SIZE=512, cur=null, rec=null, nTurn=0;
+let INFO={}, SIZE=512, STEPS=10, SMO=3, PRESET='c5', PLAY_BUF=-1, imageId='default', cropUrl=null, cropSeq=0, cur=null, rec=null, nTurn=0;
 const SESSION=Math.random().toString(36).slice(2,10), history=[];
 const say=t=>$('#status').textContent=t;
-document.querySelectorAll('#size button').forEach(b=>b.onclick=()=>{SIZE=+b.dataset.s;document.querySelectorAll('#size button').forEach(x=>x.classList.toggle('on',x===b))});
-$('#img').onchange=()=>{$('#out').poster=imgUrl()};
-const imgUrl=()=>{const v=$('#img').value;return v==='default'?'/media/default_image':'/media/avatar/'+encodeURIComponent(v.slice(7))};
+const seg=(sel,key,set)=>document.querySelectorAll(sel+' button').forEach(b=>b.onclick=()=>{set(b.dataset[key]);document.querySelectorAll(sel+' button').forEach(x=>x.classList.toggle('on',x===b))});
+seg('#size','s',v=>SIZE=+v);seg('#stepSel','v',v=>STEPS=+v);seg('#smoSel','v',v=>SMO=+v);seg('#presetSel','v',v=>PRESET=v);seg('#bufSel','v',v=>PLAY_BUF=+v);
+$('#headAmt').oninput=()=>$('#headAmtV').textContent=(+$('#headAmt').value).toFixed(1);
+$('#live').onchange=()=>$('#liveOpts').classList.toggle('hidden',!$('#live').checked);
+const FACE=()=>$('#fc').checked?Math.min(3,Math.max(1.5,parseFloat($('#fcRatio').value)||2)):null;
+const OPTS=()=>({image:imageId,size:SIZE,steps:STEPS,smo_k_d:SMO,face_crop:FACE(),liveliness:$('#live').checked,preset:PRESET,
+  head_amount:+$('#headAmt').value||1,eye_scale:+$('#eyeScale').value||0.5,lip:+$('#lip').value||1,relax:+$('#relax').value||0});
+let imgSrc='/media/default_image';
+const imgUrl=()=>FACE()!=null&&cropUrl?cropUrl:imgSrc;  // poster: the face crop when cropping, else the photo
+const showImg=()=>{$('#iPrev').src=imgSrc;$('#out').poster=imgUrl()};
+$('#img').onchange=()=>{imageId=$('#img').value;if(imageId.startsWith('avatar:'))imgSrc='/media/avatar/'+encodeURIComponent(imageId.slice(7));showImg();cropPreview()};
+$('#iUp').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+  try{const fd=new FormData();fd.append('file',f);const r=await fetch('/api/upload',{method:'POST',body:fd});if(!r.ok)throw new Error('upload '+r.status);
+    imageId=(await r.json()).id;imgSrc=URL.createObjectURL(f);const o=document.createElement('option');o.value=imageId;o.textContent='Uploaded: '+f.name;
+    $('#img').prepend(o);$('#img').value=imageId;showImg();cropPreview()}catch(err){say('Photo upload failed: '+err.message)}};
+$('#fc').onchange=()=>cropPreview();$('#fcRatio').onchange=()=>cropPreview();
+async function cropPreview(){  // same as the Generate tab: shows the crop the model will use
+  const r=FACE(),seq=++cropSeq;$('#fcOpts').classList.toggle('hidden',r==null);cropUrl=null;$('#iCrop').classList.add('hidden');$('#fcInfo').textContent='';
+  if(r==null){showImg();return}
+  $('#fcInfo').textContent='Finding the face…';
+  try{const q=await fetch('/api/face_crop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:imageId,ratio:r})});
+    const d=await q.json();if(seq!==cropSeq)return;
+    if(d.found){cropUrl=d.url;$('#iCrop').src=d.url;$('#iCrop').classList.remove('hidden');$('#fcInfo').textContent=`Face found. Ratio ${d.ratio}; the right-hand preview is what the model uses.`}
+    else $('#fcInfo').textContent='No face found: the whole photo is used.';
+  }catch(e){if(seq===cropSeq)$('#fcInfo').textContent='Face crop failed: '+e.message}
+  showImg()}
 
 async function init(){
   const r=await fetch('/api/info');if(r.status===401){location.href='/login';return}
   INFO=await r.json();const s=INFO.server||{},vb=INFO.voicebot||{};
   $('#srv').textContent=`${s.backend||'?'} on ${s.gpu||s.device||'?'} · STT/TTS: REVE · reply: ${vb.llm||'?'} · audio link: ${vb.audio_link||'?'}`;
-  $('#img').innerHTML='<option value="default">default</option>'+(INFO.avatars||[]).map(a=>`<option value="avatar:${a}">${a}</option>`).join('');
-  $('#avatarOn').checked=s.device==='cuda';$('#out').poster=imgUrl();
+  $('#img').innerHTML=(INFO.avatars||[]).map(a=>`<option value="avatar:${a}">${a}</option>`).join('');
+  if(INFO.default_avatar&&(INFO.avatars||[]).includes(INFO.default_avatar))$('#img').value='avatar:'+INFO.default_avatar;
+  $('#img').onchange();$('#avatarOn').checked=s.device==='cuda';
   if(!micOK()){$('#ptt').disabled=true;say('The microphone needs HTTPS (or http://localhost).')}
 }
 
@@ -112,10 +158,10 @@ async function to16k(parts,rate){let n=0;for(const p of parts)n+=p.length;const 
 const VMIME='video/mp4; codecs="avc1.64001e"', AMIME='audio/mp4; codecs="mp4a.40.2"';
 function makePlayer(v){
   const ms=new MediaSource();v.src=URL.createObjectURL(ms);
-  let vsb=null,asb=null,vq=[],aq=[],ts=0,ended=false,started=false,buf=0.4;
+  const auto=PLAY_BUF<0;let vsb=null,asb=null,vq=[],aq=[],ts=0,ended=false,started=false,buf=auto?0.4:PLAY_BUF;
   const ahead=()=>v.buffered.length?v.buffered.end(v.buffered.length-1)-v.currentTime:0;
   const kick=()=>{if(v.paused&&(ended||ahead()>=buf+0.25)){started=true;v.play().catch(()=>{})}};
-  v.onwaiting=()=>{if(!started||ended)return;buf=Math.min(buf+0.4,2);v.pause()};
+  v.onwaiting=()=>{if(!started||ended)return;if(auto)buf=Math.min(buf+0.4,2);if(buf>0)v.pause()};
   const pump=()=>{if(!vsb||ms.readyState!=='open')return;
     if(!vsb.updating&&vq.length){const s=vq.shift();vsb.timestampOffset=s.ts;vsb.appendBuffer(s.bytes)}
     if(!asb.updating&&aq.length){const n=aq.reduce((a,x)=>a+x.length,0),all=new Uint8Array(n);let o=0;for(const x of aq){all.set(x,o);o+=x.length}aq=[];asb.appendBuffer(all)}
@@ -195,7 +241,7 @@ async function talk(id,tRel,row){
     else if(m.type==='error'){say('Error: '+m.message);if(cur===c)cur=null}};
   let r;
   try{r=await fetch('/api/talk',{method:'POST',headers:{'Content-Type':'application/json'},signal:c.ctl.signal,
-    body:JSON.stringify({audio:id,avatar,image:$('#img').value,size:SIZE,liveliness:$('#live').checked,preset:'c5',
+    body:JSON.stringify({audio:id,avatar,...OPTS(),
       history:history.slice(-10),session:SESSION,turn:row.k})})}
   catch(e){if(!c.stopped)say('Could not reach the server: '+e.message);return}
   if(!r.ok){say(`Server error ${r.status}: ${await r.text()}`);return}
