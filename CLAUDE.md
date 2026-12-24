@@ -53,7 +53,7 @@ python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https
     (or `DITTO_TRT_DIR`) + `v0.4_hubert_cfg_trt_online.pkl`.
 - `bench/liveliness.py`: optional liveliness (speech-linked blinks, head motion, lip ×, lip relax). Off by default.
   Presets: `c3` (original: many blinks, yaw ×2 / roll ×6), `c4` (~19 blinks/min, depth per photo, head auto-gain in
-  degrees with soft limits; looked rigid) and `c5` (UI default: c4 blinks, head keeps its turns, gain frozen after
+  degrees with soft limits; looked rigid) and `c5` (UI default: c4 blinks plus a few more half-blinks, head keeps its turns, gain frozen after
   ~4 s, higher targets). `head_amount` (UI slider, `--head_amount`) scales head motion. Measured with
   `bench/tools/motion_quality.py`.
   Head smoothing `smo_k_d` (Ditto's moving average over head pose only, default 3, 1 = off; `--smo_k_d`, UI selector)

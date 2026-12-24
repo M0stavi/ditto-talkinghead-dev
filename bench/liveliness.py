@@ -17,7 +17,9 @@ Presets:
          - head: no fixed multipliers. Yaw/pitch/roll are handled in degrees: deviation from a slow running centre
            (starts at d0, ~4 s), automatic gain toward a target spread (yaw 2.2, pitch 1.5, roll 0.8 deg std), and a
            soft limit (tanh; yaw 8, pitch 6, roll 3 deg). The result is written back as 66-bin logits.
-  * c5 : c4 blinks; head looked rigid in c4, because the ~4 s running centre pulled every held turn back to the photo
+  * c5 : c4 blinks with a few more half-blinks (>= 2.2 s apart instead of 3 s, onset threshold 0.10 instead of
+         0.12: ~16 instead of ~11 per minute on the bench clips; same shallow depth; full blinks unchanged);
+         head looked rigid in c4, because the ~4 s running centre pulled every held turn back to the photo
          pose and the ~3 s running gain flattened emphasis. c5 keeps turns (centre starts at d0 and follows only
          very slowly, ~15 s), measures the gain over the first ~4 s of the turn and then freezes it (per photo, but
          emphasis keeps its ups and downs), and aims higher: yaw 3.0, pitch 2.0, roll 1.2 deg std, soft limits
@@ -48,6 +50,7 @@ EYE_C3 = dict(onset_thr=0.08, half_gap=22, half_mu=1.4, half_sd=0.45, half_min=0
               full_gap=75, full_period=130, half_full_sep=10)
 EYE_C4 = dict(onset_thr=0.12, half_gap=75, half_mu=1.0, half_sd=0.35, half_min=0.5, half_max=2.0,
               full_gap=140, full_period=200, half_full_sep=30)
+EYE_C5 = dict(EYE_C4, half_gap=55, onset_thr=0.10)  # c4 + a few more half-blinks
 # c4 head: target std (deg) of the deviation from the running centre, gain limits, soft limit (deg)
 HEAD_C4 = {"yaw": (2.2, 0.5, 1.6, 8.0), "pitch": (1.5, 0.6, 1.4, 6.0), "roll": (0.8, 0.5, 2.0, 3.0)}
 # c5 head: same layout; centre follows at 1/C5_CENTRE per frame, gain measured over the first C5_GAIN_FRAMES
@@ -75,7 +78,7 @@ def _bump(L):
 
 
 def eye_schedule(n, y, seed, p=None):
-    """gen_one.py eye_schedule rules (p = EYE_C3 / EYE_C4), on a 16 kHz array. Strength units: 6 = full close."""
+    """gen_one.py eye_schedule rules (p = EYE_C3 / EYE_C4 / EYE_C5), on a 16 kHz array. Strength units: 6 = full close."""
     p = p or EYE_C3
     rng = np.random.default_rng(seed)
     a = np.zeros(n, np.float32)
@@ -134,7 +137,7 @@ class Liveliness:
         self.scale, self.lip, self.relax = float(scale), float(lip), float(relax)
         self.preset = preset
         self.head_amount = float(np.clip(head_amount, 0.1, 3.0))
-        self.eye_rules = EYE_C3 if preset == "c3" else EYE_C4
+        self.eye_rules = {"c3": EYE_C3, "c4": EYE_C4, "c5": EYE_C5}[preset]
         self.head_gain = self.head and preset in ("c4", "c5")
         self.eye_norm = 1.0
         self.ms = None
