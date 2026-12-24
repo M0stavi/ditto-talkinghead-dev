@@ -648,6 +648,7 @@ async def stream(req: StreamReq, request: Request):
 # ---------------------------------------------------------------- Talk: mic -> STT -> reply -> TTS -> avatar
 class TalkReq(GenOpts):
     avatar: bool = True  # False: TTS audio only (the page plays the TTS links), no GPU
+    head_amount: float = 1.3  # Talk default (chosen on the page); GenOpts' 1.0 stays for Generate
     history: list[dict] = []  # earlier turns [{"role": "user"|"bot", "text": ...}] (for the LLM, once there is one)
     session: str = ""
     turn: int = 0
