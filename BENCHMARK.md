@@ -70,7 +70,9 @@ side, 1920 = photo size), `--liveliness c3`, `--lip`, `--relax`, `--repeats`, `-
 - Live playback through MediaSource (fMP4 per chunk); TTFA, first frame on screen, latency p50, RTF, chunk log.
 - **Talk page (`/talk`, test voice bot):** push-to-talk (hold the button or Space) → REVE STT → reply → REVE TTS (one
   sentence at a time) → avatar, streamed like the Generate tab; talking while the bot answers stops it (barge-in).
-  The reply is a stand-in (`VOICEBOT_LLM=echo`: says back what it heard) until an LLM is chosen. Avatar off = TTS audio
+  Reply: any OpenAI-style chat API (`VOICEBOT_LLM=openai`, e.g. Gemini), streamed and cut into sentences so TTS and
+  the avatar start on the first one; last 10 messages as history; on an LLM error the bot apologises in Bangla.
+  `VOICEBOT_LLM=echo` (default) says back what it heard. Avatar off = TTS audio
   only (useful on the Mac, where Ditto runs ~12× slower than real time). Per-turn timing table (upload, STT, first TTS,
   release → first sound). STT only takes a link to the audio: on the public server set `VOICEBOT_AUDIO_BASE` (the UI
   serves recordings under `/runtime/stt/`, open even with the access code); elsewhere recordings go through

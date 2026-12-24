@@ -41,7 +41,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile  # noqa: E
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
-from voicebot import STT_MAX_S, VoiceBot, sentences  # noqa: E402
+from voicebot import STT_MAX_S, VoiceBot  # noqa: E402
 
 RUNTIME = BENCH / "runtime" / "ui"
 UPLOADS = RUNTIME / "uploads"
@@ -700,20 +700,27 @@ async def run_talk(req: TalkReq, out: Frames, who: str) -> None:
         since = lambda: time.perf_counter() - t_req  # noqa: E731
         heard = await bot.stt(wav, req.session, req.turn)
         out.json({"type": "heard", "recording_s": rec_s, "since_request_s": since(), **heard})
-        text = bot.reply(heard["text"], req.history)
-        parts = sentences(text) or [text]
-        out.json({"type": "reply", "text": text, "sentences": len(parts), "since_request_s": since()})
         q: asyncio.Queue = asyncio.Queue()
+        info: dict = {}
+        parts: list[str] = []
 
-        async def produce():  # TTS one sentence at a time, ahead of the avatar
+        async def produce():  # LLM reply streamed sentence by sentence; TTS each one, ahead of the avatar
             try:
-                for i, s in enumerate(parts):
+                async for s in bot.reply_sentences(heard["text"], req.history, info):
+                    i = len(parts)
+                    parts.append(s)
+                    out.json({"type": "reply_part", "index": i, "text": s, "llm_first_s": info.get("first_s"),
+                              "since_request_s": since()})
                     t = await bot.tts(s)
                     out.json({"type": "tts", "index": i, "text": s, "url": t["url"], "tts_s": t["tts_s"], "get_s": t["get_s"],
                               "audio_s": t["audio_s"], "since_request_s": since()})
                     await q.put(t["audio"])
             finally:
                 q.put_nowait(None)
+                out.json({"type": "reply", "text": " ".join(parts), "sentences": len(parts), "llm_first_s": info.get("first_s"),
+                          "llm_model": info.get("model"), "llm_error": info.get("error"), "since_request_s": since()})
+                if info.get("error"):
+                    log(f"talk LLM error for {who}: {info['error']}")
 
         producer = asyncio.create_task(produce())
         if not req.avatar:

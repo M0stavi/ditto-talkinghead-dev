@@ -63,7 +63,8 @@ python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https
   `bench/results/<tag>.json` (committed), videos in `bench/outputs/<tag>/` (gitignored).
 - `bench/ui_server.py` + `bench/ui/index.html`: FastAPI UI, Benchmark tab + Generate tab (stream / non-stream / mic echo).
 - `bench/voicebot.py` + `bench/ui/talk.html` (`/talk`, `/api/talk` in ui_server): test voice bot, push-to-talk →
-  REVE STT (:8071, takes a link only) → reply (echo stand-in) → REVE TTS (:8072, 24 kHz wav link) → ThreadedTurn fed
+  REVE STT (:8071, takes a link only) → reply (`VOICEBOT_LLM`: echo, or an OpenAI-style chat API such as
+  Gemini, streamed sentence by sentence) → REVE TTS (:8072, 24 kHz wav link) → ThreadedTurn fed
   as sentences arrive (`talk_source`: silence when TTS is late; at most 3 s queued ahead of rendered frames, because
   Ditto's threads cannot drop queued work on barge-in). API docs: https://sttsapi.revesoft.com:8073/
 

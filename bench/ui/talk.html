@@ -45,7 +45,7 @@ p.note{color:var(--mut);margin:8px 0 0;font-size:12.5px}
     <div class="meter"><span id="lvl"></span></div>
     <div class="status" id="status"></div>
     <p class="note">Push-to-talk: hold, speak Bangla (up to 25 s), release. Talking while the bot answers stops it (barge-in).
-      The reply is a stand-in for now: the bot says back what it heard.</p>
+      The reply comes from the LLM shown at the top ("echo" = no LLM: the bot says back what it heard).</p>
   </div>
   <div>
     <div class="card"><h2>Conversation</h2><div id="chat"></div></div>
@@ -58,8 +58,8 @@ p.note{color:var(--mut);margin:8px 0 0;font-size:12.5px}
   </div>
 </div>
 <div class="card"><h2>Timing per turn (seconds)</h2>
-  <div class="tw"><table id="times"><tr><th>#</th><th>Recording</th><th>Upload</th><th>Audio link</th><th>STT</th><th>First TTS</th>
-    <th>Avatar start</th><th>Release → first sound</th><th>Reply audio</th><th>Wall ÷ audio</th></tr></table></div>
+  <div class="tw"><table id="times"><tr><th>#</th><th>Recording</th><th>Upload</th><th>Audio link</th><th>STT</th><th>LLM 1st sentence</th>
+    <th>First TTS</th><th>Avatar start</th><th>Release → first sound</th><th>Reply audio</th><th>Wall ÷ audio</th></tr></table></div>
   <p class="note">Release → first sound: from releasing the button to the bot starting to speak, as heard in this browser.</p>
 </div>
 </main>
@@ -160,7 +160,7 @@ ptt.addEventListener('pointerup',pttUp);ptt.addEventListener('pointercancel',ptt
 addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat&&e.target.tagName!=='SELECT'&&e.target.tagName!=='INPUT'){e.preventDefault();pttDown()}});
 addEventListener('keyup',e=>{if(e.code==='Space'){e.preventDefault();pttUp()}});
 
-function addRow(secs){const t=$('#times'),tr=t.insertRow(1),k=++nTurn;for(let i=0;i<10;i++)tr.insertCell().textContent='–';
+function addRow(secs){const t=$('#times'),tr=t.insertRow(1),k=++nTurn;for(let i=0;i<11;i++)tr.insertCell().textContent='–';
   tr.cells[0].textContent=k;tr.cells[1].textContent=f2(secs);return {k,set:(i,v)=>tr.cells[i].textContent=typeof v==='number'?f2(v):v}}
 function chat(role,text,meta=''){const d=document.createElement('div');d.className='msg '+role;d.textContent=text;
   if(meta){const s=document.createElement('small');s.textContent=meta;d.appendChild(s)}$('#chat').appendChild(d);$('#chat').scrollTop=1e9;return d}
@@ -169,7 +169,7 @@ function chat(role,text,meta=''){const d=document.createElement('div');d.classNa
 async function talk(id,tRel,row){
   const avatar=$('#avatarOn').checked,c={ctl:new AbortController(),stopped:false};cur=c;
   const since=()=>(performance.now()-tRel)/1000;let meta=null,player=null,first=false;const queue=[];
-  const firstSound=()=>{if(first||c.stopped)return;first=true;row.set(7,since());say('Bot is speaking…')};
+  const firstSound=()=>{if(first||c.stopped)return;first=true;row.set(8,since());say('Bot is speaking…')};
   const v=$('#out'),a=$('#aud');
   if(avatar){player=makePlayer(v);v.play().catch(()=>{});v.pause();v.onplaying=firstSound;v.onended=()=>{if(cur===c){cur=null;say('Your turn.')}}}
   // audio only: play the TTS links one after another; c.waiting = the last one finished before the next arrived
@@ -183,12 +183,15 @@ async function talk(id,tRel,row){
     if(kind===2){player.pushAudio(p);return}
     const m=JSON.parse(new TextDecoder().decode(p));
     if(m.type==='heard'){row.set(3,m.link_s);row.set(4,m.stt_s);chat('user',m.text||'(nothing heard)',`STT ${f2(m.stt_s)} s`);history.push({role:'user',text:m.text});say('Thinking…')}
-    else if(m.type==='reply'){c.bubble=chat('bot',m.text);history.push({role:'bot',text:m.text})}
-    else if(m.type==='tts'){if(m.index===0)row.set(5,m.tts_s+m.get_s);c.aud=(c.aud||0)+m.audio_s;row.set(8,c.aud);
+    else if(m.type==='reply_part'){  // the reply as it streams in, one sentence at a time
+      if(m.index===0){row.set(5,m.llm_first_s);c.bubble=chat('bot',m.text)}else c.bubble.firstChild.textContent+=' '+m.text;$('#chat').scrollTop=1e9}
+    else if(m.type==='reply'){if(m.text)history.push({role:'bot',text:m.text});
+      if(m.llm_error){const s=document.createElement('small');s.textContent='LLM error: '+m.llm_error;(c.bubble||chat('bot','')).appendChild(s)}}
+    else if(m.type==='tts'){if(m.index===0)row.set(6,m.tts_s+m.get_s);c.aud=(c.aud||0)+m.audio_s;row.set(9,c.aud);
       if(!avatar){queue.push(m.url);if(m.index===0||c.waiting)playNext()}}
-    else if(m.type==='start')row.set(6,m.since_request_s);
+    else if(m.type==='start')row.set(7,m.since_request_s);
     else if(m.type==='chunk')meta=m;
-    else if(m.type==='end'){c.ended=true;if(avatar){player.end();row.set(8,m.audio_s);row.set(9,m.wall_rtf)}else if(c.waiting)playNext()}
+    else if(m.type==='end'){c.ended=true;if(avatar){player.end();row.set(9,m.audio_s);row.set(10,m.wall_rtf)}else if(c.waiting)playNext()}
     else if(m.type==='error'){say('Error: '+m.message);if(cur===c)cur=null}};
   let r;
   try{r=await fetch('/api/talk',{method:'POST',headers:{'Content-Type':'application/json'},signal:c.ctl.signal,
