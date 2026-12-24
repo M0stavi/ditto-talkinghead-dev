@@ -12,6 +12,7 @@ soundfile
 fastapi
 uvicorn
 python-multipart
+httpx  # Talk page: STT/TTS calls (bench/voicebot.py)
 psutil
 nvidia-ml-py
 # building batched TensorRT engines (bench/tools/make_batched_onnx.py). pinned to the tested versions: a newer onnx may pull a newer protobuf,

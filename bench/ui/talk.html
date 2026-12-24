@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ditto voice bot (test)</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--mut:#667080;--line:#e2e5ea;--acc:#2563eb;--ok:#15803d;--bad:#b91c1c;--chip:#eef2ff}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a21;--fg:#e6e8eb;--mut:#9aa3af;--line:#2a2f3a;--acc:#60a5fa;--ok:#4ade80;--bad:#f87171;--chip:#1e293b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;align-items:center;gap:16px;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--card);flex-wrap:wrap}
+header h1{font-size:17px;margin:0}header .sub{color:var(--mut);font-size:12px}header a{margin-left:auto;color:var(--acc)}
+main{max-width:1200px;margin:0 auto;padding:18px 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+.card h2{font-size:15px;margin:0 0 8px}
+.row{display:flex;gap:16px;flex-wrap:wrap}.row>*{flex:1 1 360px;min-width:0}
+video{width:100%;max-width:512px;aspect-ratio:1;background:#000;border-radius:10px;display:block;object-fit:contain}
+label{display:block;color:var(--mut);font-size:12px;margin:10px 0 4px}
+select{width:100%;padding:7px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}.seg button{border:0;background:transparent;color:var(--fg);padding:7px 16px;cursor:pointer}.seg button.on{background:var(--acc);color:#fff}
+.chk{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px}
+#ptt{margin-top:14px;width:100%;max-width:512px;padding:16px;border:0;border-radius:12px;background:var(--acc);color:#fff;font-size:16px;font-weight:600;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none}
+#ptt.live{background:var(--bad)}#ptt:disabled{opacity:.5}
+.meter{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:8px;max-width:512px}.meter span{display:block;height:100%;width:0;background:var(--ok);transition:width .08s}
+.status{color:var(--mut);font-size:12.5px;margin-top:8px;min-height:18px}
+#chat{max-height:340px;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.msg{padding:8px 12px;border-radius:10px;max-width:90%;font-size:15px}.msg.user{align-self:flex-end;background:var(--chip)}.msg.bot{align-self:flex-start;border:1px solid var(--line)}
+.msg small{display:block;color:var(--mut);font-size:11px}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th{color:var(--mut);font-weight:500;font-size:12px}td:first-child,th:first-child{text-align:left}
+p.note{color:var(--mut);margin:8px 0 0;font-size:12.5px}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Ditto voice bot (test)</h1><div class="sub" id="srv">loading…</div></div>
+  <a href="/">Benchmark / Generate</a>
+</header>
+<main>
+<div class="row">
+  <div class="card">
+    <video id="out" playsinline></video>
+    <audio id="aud"></audio>
+    <button id="ptt">Hold to talk (or hold Space)</button>
+    <div class="meter"><span id="lvl"></span></div>
+    <div class="status" id="status"></div>
+    <p class="note">Push-to-talk: hold, speak Bangla (up to 25 s), release. Talking while the bot answers stops it (barge-in).
+      The reply is a stand-in for now: the bot says back what it heard.</p>
+  </div>
+  <div>
+    <div class="card"><h2>Conversation</h2><div id="chat"></div></div>
+    <div class="card"><h2>Settings</h2>
+      <label class="chk"><input type="checkbox" id="avatarOn"> Avatar video (off = TTS audio only; the Mac renders the avatar far slower than real time)</label>
+      <label>Avatar</label><select id="img"></select>
+      <label>Video size</label><div class="seg" id="size"><button data-s="512" class="on">512</button><button data-s="1920">Photo size</button></div>
+      <label class="chk"><input type="checkbox" id="live" checked> Liveliness c5 (blinks + head motion)</label>
+    </div>
+  </div>
+</div>
+<div class="card"><h2>Timing per turn (seconds)</h2>
+  <div class="tw"><table id="times"><tr><th>#</th><th>Recording</th><th>Upload</th><th>Audio link</th><th>STT</th><th>First TTS</th>
+    <th>Avatar start</th><th>Release → first sound</th><th>Reply audio</th><th>Wall ÷ audio</th></tr></table></div>
+  <p class="note">Release → first sound: from releasing the button to the bot starting to speak, as heard in this browser.</p>
+</div>
+</main>
+<script>
+const $=s=>document.querySelector(s), f2=x=>x==null||!isFinite(x)?'–':(+x).toFixed(2);
+const report=msg=>{try{navigator.sendBeacon('/api/client_log',new Blob([String(msg).slice(0,1000)],{type:'text/plain'}))}catch(_){}};
+window.addEventListener('error',e=>report('talk js error: '+e.message));
+let INFO={}, SIZE=512, cur=null, rec=null, nTurn=0;
+const SESSION=Math.random().toString(36).slice(2,10), history=[];
+const say=t=>$('#status').textContent=t;
+document.querySelectorAll('#size button').forEach(b=>b.onclick=()=>{SIZE=+b.dataset.s;document.querySelectorAll('#size button').forEach(x=>x.classList.toggle('on',x===b))});
+$('#img').onchange=()=>{$('#out').poster=imgUrl()};
+const imgUrl=()=>{const v=$('#img').value;return v==='default'?'/media/default_image':'/media/avatar/'+encodeURIComponent(v.slice(7))};
+
+async function init(){
+  const r=await fetch('/api/info');if(r.status===401){location.href='/login';return}
+  INFO=await r.json();const s=INFO.server||{},vb=INFO.voicebot||{};
+  $('#srv').textContent=`${s.backend||'?'} on ${s.gpu||s.device||'?'} · STT/TTS: REVE · reply: ${vb.llm||'?'} · audio link: ${vb.audio_link||'?'}`;
+  $('#img').innerHTML='<option value="default">default</option>'+(INFO.avatars||[]).map(a=>`<option value="avatar:${a}">${a}</option>`).join('');
+  $('#avatarOn').checked=s.device==='cuda';$('#out').poster=imgUrl();
+  if(!micOK()){$('#ptt').disabled=true;say('The microphone needs HTTPS (or http://localhost).')}
+}
+
+// ---------------- microphone (AudioWorklet capture, as on the Generate page)
+const micOK=()=>!!(window.isSecureContext&&navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&window.AudioWorkletNode);
+const CAP=`registerProcessor('cap',class extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c.slice(0));return true}})`;
+async function openMic(onFrame){
+  const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  const ctx=new AudioContext();
+  try{await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([CAP],{type:'text/javascript'})));
+    const node=new AudioWorkletNode(ctx,'cap'),sink=ctx.createGain();sink.gain.value=0;
+    node.port.onmessage=e=>{const x=e.data;let s=0;for(let i=0;i<x.length;i++)s+=x[i]*x[i];$('#lvl').style.width=Math.min(100,Math.sqrt(s/x.length)*400)+'%';onFrame(x)};
+    ctx.createMediaStreamSource(stream).connect(node);node.connect(sink);sink.connect(ctx.destination);
+    if(ctx.state==='suspended')await ctx.resume();
+  }catch(e){stream.getTracks().forEach(t=>t.stop());ctx.close();throw e}
+  return {rate:ctx.sampleRate,stop(){stream.getTracks().forEach(t=>t.stop());ctx.close();$('#lvl').style.width='0'}};
+}
+const clip=v=>Math.max(-1,Math.min(1,v))*32767;
+function wavBlob(x,rate){const pcm=new Int16Array(x.length);for(let i=0;i<x.length;i++)pcm[i]=clip(x[i]);const d=new DataView(new ArrayBuffer(44));
+  const str=(o,s)=>{for(let i=0;i<s.length;i++)d.setUint8(o+i,s.charCodeAt(i))};
+  str(0,'RIFF');d.setUint32(4,36+pcm.byteLength,true);str(8,'WAVE');str(12,'fmt ');d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,1,true);
+  d.setUint32(24,rate,true);d.setUint32(28,2*rate,true);d.setUint16(32,2,true);d.setUint16(34,16,true);str(36,'data');d.setUint32(40,pcm.byteLength,true);
+  return new Blob([d.buffer,pcm.buffer],{type:'audio/wav'})}
+async function to16k(parts,rate){let n=0;for(const p of parts)n+=p.length;const x=new Float32Array(n);let o=0;for(const p of parts){x.set(p,o);o+=p.length}
+  if(rate===16000)return x;
+  const oc=new OfflineAudioContext(1,Math.ceil(n*16000/rate),16000),b=oc.createBuffer(1,n,rate);b.copyToChannel(x,0);
+  const src=oc.createBufferSource();src.buffer=b;src.connect(oc.destination);src.start();return (await oc.startRendering()).getChannelData(0)}
+
+// ---------------- MSE player (same as the Generate page): per-chunk fMP4 video + one continuous fMP4 audio track
+const VMIME='video/mp4; codecs="avc1.64001e"', AMIME='audio/mp4; codecs="mp4a.40.2"';
+function makePlayer(v){
+  const ms=new MediaSource();v.src=URL.createObjectURL(ms);
+  let vsb=null,asb=null,vq=[],aq=[],ts=0,ended=false,started=false,buf=0.4;
+  const ahead=()=>v.buffered.length?v.buffered.end(v.buffered.length-1)-v.currentTime:0;
+  const kick=()=>{if(v.paused&&(ended||ahead()>=buf+0.25)){started=true;v.play().catch(()=>{})}};
+  v.onwaiting=()=>{if(!started||ended)return;buf=Math.min(buf+0.4,2);v.pause()};
+  const pump=()=>{if(!vsb||ms.readyState!=='open')return;
+    if(!vsb.updating&&vq.length){const s=vq.shift();vsb.timestampOffset=s.ts;vsb.appendBuffer(s.bytes)}
+    if(!asb.updating&&aq.length){const n=aq.reduce((a,x)=>a+x.length,0),all=new Uint8Array(n);let o=0;for(const x of aq){all.set(x,o);o+=x.length}aq=[];asb.appendBuffer(all)}
+    if(ended&&!vq.length&&!aq.length&&!vsb.updating&&!asb.updating)try{ms.endOfStream()}catch(_){}};
+  ms.addEventListener('sourceopen',()=>{vsb=ms.addSourceBuffer(VMIME);asb=ms.addSourceBuffer(AMIME);vsb.mode=asb.mode='segments';
+    for(const sb of [vsb,asb])sb.addEventListener('updateend',()=>{kick();pump()});pump()},{once:true});
+  return {push(bytes,dur){vq.push({bytes,ts});ts+=dur;pump()},pushAudio(bytes){aq.push(bytes);pump()},end(){ended=true;pump();kick()}};
+}
+
+// ---------------- barge-in: stop whatever the bot is doing
+function stopBot(){
+  if(cur){cur.ctl.abort();cur.stopped=true;cur=null}
+  const v=$('#out');v.pause();v.onplaying=null;v.removeAttribute('src');v.load();v.poster=imgUrl();
+  const a=$('#aud');a.pause();a.onended=null;a.onplaying=null;a.removeAttribute('src');a.load();
+}
+
+// ---------------- push-to-talk
+async function pttDown(){
+  if(rec||$('#ptt').disabled)return;
+  stopBot();
+  const r={parts:[],n:0,up:false};rec=r;
+  $('#ptt').classList.add('live');$('#ptt').textContent='Listening… release to send';say('');
+  try{r.mic=await openMic(x=>{r.parts.push(x);r.n+=x.length})}catch(e){rec=null;$('#ptt').classList.remove('live');say('Mic error: '+e.message);return}
+  if(r.up)pttUp();  // released while the mic was opening
+}
+async function pttUp(){
+  const r=rec;if(!r)return;r.up=true;if(!r.mic)return;rec=null;
+  r.mic.stop();$('#ptt').classList.remove('live');$('#ptt').textContent='Hold to talk (or hold Space)';
+  const secs=r.n/r.mic.rate;if(secs<0.4){say('Too short, hold the button while you speak.');return}
+  if(secs>25){say('Too long: the STT takes up to 25 s.');return}
+  const tRel=performance.now(),row=addRow(secs);say('Uploading…');
+  try{
+    const x=await to16k(r.parts,r.mic.rate),fd=new FormData();fd.append('file',new File([wavBlob(x,16000)],'talk.wav',{type:'audio/wav'}));
+    const u=await fetch('/api/upload',{method:'POST',body:fd});if(!u.ok)throw new Error('upload '+u.status);
+    row.set(2,(performance.now()-tRel)/1000);
+    talk((await u.json()).id,tRel,row);
+  }catch(e){say('Upload failed: '+e.message)}
+}
+const ptt=$('#ptt');
+ptt.addEventListener('pointerdown',e=>{e.preventDefault();ptt.setPointerCapture(e.pointerId);pttDown()});
+ptt.addEventListener('pointerup',pttUp);ptt.addEventListener('pointercancel',pttUp);
+addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat&&e.target.tagName!=='SELECT'&&e.target.tagName!=='INPUT'){e.preventDefault();pttDown()}});
+addEventListener('keyup',e=>{if(e.code==='Space'){e.preventDefault();pttUp()}});
+
+function addRow(secs){const t=$('#times'),tr=t.insertRow(1),k=++nTurn;for(let i=0;i<10;i++)tr.insertCell().textContent='–';
+  tr.cells[0].textContent=k;tr.cells[1].textContent=f2(secs);return {k,set:(i,v)=>tr.cells[i].textContent=typeof v==='number'?f2(v):v}}
+function chat(role,text,meta=''){const d=document.createElement('div');d.className='msg '+role;d.textContent=text;
+  if(meta){const s=document.createElement('small');s.textContent=meta;d.appendChild(s)}$('#chat').appendChild(d);$('#chat').scrollTop=1e9;return d}
+
+// ---------------- one turn: /api/talk streams JSON events, plus video/audio fMP4 when the avatar is on
+async function talk(id,tRel,row){
+  const avatar=$('#avatarOn').checked,c={ctl:new AbortController(),stopped:false};cur=c;
+  const since=()=>(performance.now()-tRel)/1000;let meta=null,player=null,first=false;const queue=[];
+  const firstSound=()=>{if(first||c.stopped)return;first=true;row.set(7,since());say('Bot is speaking…')};
+  const v=$('#out'),a=$('#aud');
+  if(avatar){player=makePlayer(v);v.play().catch(()=>{});v.pause();v.onplaying=firstSound;v.onended=()=>{if(cur===c){cur=null;say('Your turn.')}}}
+  // audio only: play the TTS links one after another; c.waiting = the last one finished before the next arrived
+  const playNext=()=>{
+    if(c.stopped)return;
+    const u=queue.shift();
+    if(!u){c.waiting=true;if(c.ended&&cur===c){cur=null;say('Your turn.')}return}
+    c.waiting=false;a.src=u;a.onplaying=firstSound;a.onended=playNext;a.play().catch(e=>say('Audio blocked: '+e.message))};
+  const handle=(kind,p)=>{
+    if(kind===1){player.push(p,meta.frames/meta.fps);return}
+    if(kind===2){player.pushAudio(p);return}
+    const m=JSON.parse(new TextDecoder().decode(p));
+    if(m.type==='heard'){row.set(3,m.link_s);row.set(4,m.stt_s);chat('user',m.text||'(nothing heard)',`STT ${f2(m.stt_s)} s`);history.push({role:'user',text:m.text});say('Thinking…')}
+    else if(m.type==='reply'){c.bubble=chat('bot',m.text);history.push({role:'bot',text:m.text})}
+    else if(m.type==='tts'){if(m.index===0)row.set(5,m.tts_s+m.get_s);c.aud=(c.aud||0)+m.audio_s;row.set(8,c.aud);
+      if(!avatar){queue.push(m.url);if(m.index===0||c.waiting)playNext()}}
+    else if(m.type==='start')row.set(6,m.since_request_s);
+    else if(m.type==='chunk')meta=m;
+    else if(m.type==='end'){c.ended=true;if(avatar){player.end();row.set(8,m.audio_s);row.set(9,m.wall_rtf)}else if(c.waiting)playNext()}
+    else if(m.type==='error'){say('Error: '+m.message);if(cur===c)cur=null}};
+  let r;
+  try{r=await fetch('/api/talk',{method:'POST',headers:{'Content-Type':'application/json'},signal:c.ctl.signal,
+    body:JSON.stringify({audio:id,avatar,image:$('#img').value,size:SIZE,liveliness:$('#live').checked,preset:'c5',
+      history:history.slice(-10),session:SESSION,turn:row.k})})}
+  catch(e){if(!c.stopped)say('Could not reach the server: '+e.message);return}
+  if(!r.ok){say(`Server error ${r.status}: ${await r.text()}`);return}
+  say('Listening to you (STT)…');
+  const rd=r.body.getReader();let buf=new Uint8Array(0);
+  try{for(;;){const {done,value}=await rd.read();if(done)break;
+      const nb=new Uint8Array(buf.length+value.length);nb.set(buf);nb.set(value,buf.length);buf=nb;
+      while(buf.length>=5){const n=new DataView(buf.buffer,buf.byteOffset+1,4).getUint32(0);if(buf.length<5+n)break;
+        handle(buf[0],buf.slice(5,5+n));buf=buf.slice(5+n)}}}
+  catch(e){if(!c.stopped)say('The stream dropped: '+e.message)}
+}
+init().catch(e=>say('Error: '+e.message));
+</script>
+</body>
+</html>

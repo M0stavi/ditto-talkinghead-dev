@@ -68,6 +68,14 @@ side, 1920 = photo size), `--liveliness c3`, `--lip`, `--relax`, `--repeats`, `-
   bench clip, uploaded audio or mic recording; online steps 5/10/20, offline steps 10/25/50, output size,
   liveliness (c3/c4/c5) toggle, head smoothing (`smo_k_d` 1/3/5/7/9), lip × and lip relax; "feed audio at real-time speed" to simulate live TTS.
 - Live playback through MediaSource (fMP4 per chunk); TTFA, first frame on screen, latency p50, RTF, chunk log.
+- **Talk page (`/talk`, test voice bot):** push-to-talk (hold the button or Space) → REVE STT → reply → REVE TTS (one
+  sentence at a time) → avatar, streamed like the Generate tab; talking while the bot answers stops it (barge-in).
+  The reply is a stand-in (`VOICEBOT_LLM=echo`: says back what it heard) until an LLM is chosen. Avatar off = TTS audio
+  only (useful on the Mac, where Ditto runs ~12× slower than real time). Per-turn timing table (upload, STT, first TTS,
+  release → first sound). STT only takes a link to the audio: on the public server set `VOICEBOT_AUDIO_BASE` (the UI
+  serves recordings under `/runtime/stt/`, open even with the access code); elsewhere recordings go through
+  `VOICEBOT_RELAY` (default: the public 4090 UI). Measured from the Mac: STT 1.2–1.5 s for a 4 s question, TTS
+  0.5–0.7 s per sentence, release → first reply audio ready ≈ 2.2 s (no LLM yet).
 - Settings: `bench/.env` (copy `bench/.env.example`): `DITTO_UI_SCHEME`, `DITTO_UI_PORT`, `DITTO_UI_DOMAIN`,
   `DITTO_UI_SSL_CERT`, `DITTO_UI_SSL_KEY`, `DITTO_TRT_DIR`, `DITTO_UI_ACCESS_CODE`. Mic needs https, or http on localhost.
 - Public link: set `DITTO_UI_ACCESS_CODE` (or `--access_code`); visitors enter it once (30-day cookie, 10 wrong tries

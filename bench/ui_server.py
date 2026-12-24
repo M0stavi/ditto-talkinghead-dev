@@ -7,6 +7,7 @@ bench/.env (gitignored, see bench/.env.example):
   DITTO_UI_SCHEME=https|http   DITTO_UI_PORT=8075   DITTO_UI_DOMAIN=<your domain>
   DITTO_UI_SSL_CERT=<full-chain cert>   DITTO_UI_SSL_KEY=<private key>
   DITTO_UI_ACCESS_CODE=<code>   optional: visitors must enter it once (cookie, 30 days); empty = open
+  VOICEBOT_*                   Talk page (mic -> STT -> reply -> TTS -> avatar), see bench/voicebot.py
 """
 from __future__ import annotations
 
@@ -40,6 +41,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile  # noqa: E
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
+from voicebot import STT_MAX_S, VoiceBot, sentences  # noqa: E402
 
 RUNTIME = BENCH / "runtime" / "ui"
 UPLOADS = RUNTIME / "uploads"
@@ -58,6 +60,7 @@ ENC = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="e
 TAKE = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="take")  # threaded engine output
 gpu_lock = asyncio.Lock()
 runner: DittoRunner | None = None
+bot: VoiceBot | None = None
 server_cfg: dict = {}
 SIZES = (1920, 512)  # max output side: 1920 = keep the photo size
 STEPS = (5, 10, 20)  # online LMDM DDIM steps (released online cfg: 10)
@@ -90,12 +93,14 @@ class AccessGate:
 
     async def __call__(self, scope, receive, send):
         tok = ACCESS["token"]
-        if scope["type"] != "http" or not tok or scope["path"] == "/login":
+        # /runtime/stt/: recordings the STT server downloads (random names, nothing else is listed there)
+        if scope["type"] != "http" or not tok or scope["path"] == "/login" or (
+                scope["method"] == "GET" and scope["path"].startswith("/runtime/stt/")):
             return await self.app(scope, receive, send)
         req = Request(scope)
         if hmac.compare_digest(req.cookies.get(ACCESS_COOKIE, ""), tok):
             return await self.app(scope, receive, send)
-        if scope["method"] == "GET" and scope["path"] == "/":
+        if scope["method"] == "GET" and scope["path"] in ("/", "/talk"):
             resp = RedirectResponse("/login", status_code=303)
         else:
             resp = JSONResponse({"detail": "access code required"}, status_code=401)
@@ -258,12 +263,18 @@ def index():
     return FileResponse(BENCH / "ui" / "index.html")
 
 
+@app.get("/talk")
+def talk_page():
+    return FileResponse(BENCH / "ui" / "talk.html")
+
+
 @app.get("/api/info")
 def info():
     import soundfile as sf
     items = [{"id": f"bench:{i}", "name": Path(p).name, "duration_s": sf.info(p).duration}
              for i, p in enumerate(audio_list())]
-    return {"audios": items, "avatars": avatar_list(), "default_avatar": UI_IMAGE.name, "server": server_cfg}
+    return {"audios": items, "avatars": avatar_list(), "default_avatar": UI_IMAGE.name, "server": server_cfg,
+            "voicebot": bot.config() if bot else None}
 
 
 @app.get("/api/results")
@@ -526,7 +537,7 @@ async def run_stream(req: StreamReq, out: Frames, who: str) -> None:
             sender = ChunkSender(out, r, t_req)
             dur = len(audio) / r.sr
             if threaded:
-                await stream_threaded(turn, slices, sender, req.realtime)
+                await stream_threaded(turn, paced(slices, sender, req.realtime), sender)
                 wall = time.perf_counter() - sender.t0
                 # threaded stages overlap, so only wall time exists; with a real-time feed it includes waiting for audio
                 end = {"type": "end", "compute_total_s": wall, "rtf": wall / dur, "fps": sender.frames / wall, "wall_s": wall,
@@ -559,22 +570,28 @@ async def run_stream(req: StreamReq, out: Frames, who: str) -> None:
             sender.cancel()
 
 
-async def stream_threaded(turn, slices, sender: ChunkSender, realtime: bool) -> None:
-    """Feed audio into Ditto's threaded pipeline while taking frames out in chunks of slice_frames.
-    With realtime, rtf/compute are wall-clock (the pipeline waits for audio), so they read >= 1."""
+async def paced(slices, sender: ChunkSender, realtime: bool):
+    """(slice, last) for a whole clip; with realtime, each slice only once its audio would have arrived at 1x speed."""
+    arrived = 0
+    for k, sl in enumerate(slices):
+        arrived += len(sl)
+        if realtime:
+            wait = sender.t0 + arrived / sender.r.sr - time.perf_counter()
+            if wait > 0:
+                await asyncio.sleep(wait)
+        yield sl, k == len(slices) - 1
+
+
+async def stream_threaded(turn, source, sender: ChunkSender) -> None:
+    """Feed audio (source: async iterator of (slice, last)) into Ditto's threaded pipeline while taking frames out in
+    chunks of slice_frames. With a real-time feed, rtf/compute are wall-clock (the pipeline waits for audio): >= 1."""
     loop = asyncio.get_running_loop()
     r = sender.r
 
     async def feed():
-        arrived = 0
-        for k, sl in enumerate(slices):
-            arrived += len(sl)
-            if realtime:
-                wait = sender.t0 + arrived / r.sr - time.perf_counter()
-                if wait > 0:
-                    await asyncio.sleep(wait)
+        async for sl, last in source:
             sender.mark_fed(len(sl))  # before feeding, so any frame finds its audio's arrival time
-            await loop.run_in_executor(GPU, turn.feed, sl, k == len(slices) - 1)
+            await loop.run_in_executor(GPU, turn.feed, sl, last)
 
     feeder = asyncio.create_task(feed())
     fr, au, start = [], [], 0  # frames collected for the next chunk
@@ -628,12 +645,137 @@ async def stream(req: StreamReq, request: Request):
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
+# ---------------------------------------------------------------- Talk: mic -> STT -> reply -> TTS -> avatar
+class TalkReq(GenOpts):
+    avatar: bool = True  # False: TTS audio only (the page plays the TTS links), no GPU
+    history: list[dict] = []  # earlier turns [{"role": "user"|"bot", "text": ...}] (for the LLM, once there is one)
+    session: str = ""
+    turn: int = 0
+
+
+async def talk_source(q: asyncio.Queue, sender: ChunkSender, turn, lead: float = 0.8, queued_max: float = 3.0):
+    """(slice, last) from TTS sentences as they arrive (None = no more).
+    - When the next sentence is late and the audio fed so far is less than `lead` s ahead of the clock, feed silence,
+      so the avatar pauses instead of the video stalling.
+    - Feed at most `queued_max` s of audio beyond the frames Ditto has made: its threads cannot drop queued work, so on
+      a barge-in everything already fed is still rendered before the next turn can start."""
+    r = sender.r
+    n, fed, done = r.slice_samples, 0, False
+    buf = np.zeros(0, np.float32)
+    while True:
+        while fed / r.sr - turn.produced / r.fps > queued_max:
+            await asyncio.sleep(0.02)
+        while not done and len(buf) < n:
+            ahead = sender.t0 + fed / r.sr - time.perf_counter()
+            if fed and q.empty() and ahead < lead:
+                buf = np.concatenate([buf, np.zeros(n - len(buf), np.float32)])
+                break
+            try:
+                x = await asyncio.wait_for(q.get(), timeout=max(0.05, ahead - lead) if fed else None)
+            except asyncio.TimeoutError:
+                continue
+            if x is None:
+                done = True
+            else:
+                buf = np.concatenate([buf, np.asarray(x, np.float32)])
+        if done and len(buf) <= n:
+            yield buf, True
+            return
+        sl, buf = buf[:n], buf[n:]
+        fed += len(sl)
+        yield sl, False
+
+
+async def run_talk(req: TalkReq, out: Frames, who: str) -> None:
+    import soundfile as sf
+    sender = producer = None
+    try:
+        if bot is None:
+            raise HTTPException(503, "Talk is off on this server (see its start-up log; e.g. pip install httpx)")
+        wav, image_path, ratio = resolve_audio(req.audio), resolve_image(req.image), resolve_face_ratio(req.face_crop)
+        rec_s = sf.info(str(wav)).duration
+        if rec_s > STT_MAX_S:
+            raise HTTPException(400, f"recording is {rec_s:.1f} s; the STT takes at most {STT_MAX_S:.0f} s")
+        t_req = time.perf_counter()
+        since = lambda: time.perf_counter() - t_req  # noqa: E731
+        heard = await bot.stt(wav, req.session, req.turn)
+        out.json({"type": "heard", "recording_s": rec_s, "since_request_s": since(), **heard})
+        text = bot.reply(heard["text"], req.history)
+        parts = sentences(text) or [text]
+        out.json({"type": "reply", "text": text, "sentences": len(parts), "since_request_s": since()})
+        q: asyncio.Queue = asyncio.Queue()
+
+        async def produce():  # TTS one sentence at a time, ahead of the avatar
+            try:
+                for i, s in enumerate(parts):
+                    t = await bot.tts(s)
+                    out.json({"type": "tts", "index": i, "text": s, "url": t["url"], "tts_s": t["tts_s"], "get_s": t["get_s"],
+                              "audio_s": t["audio_s"], "since_request_s": since()})
+                    await q.put(t["audio"])
+            finally:
+                q.put_nowait(None)
+
+        producer = asyncio.create_task(produce())
+        if not req.avatar:
+            await producer
+            out.json({"type": "end", "avatar": False, "since_request_s": since()})
+            log(f"talk for {who}: heard {heard['text']!r}, {len(parts)} sentences, audio only")
+            return
+        r = runner
+        async with gpu_lock:
+            opts = configure(req)
+            image, face = await asyncio.get_running_loop().run_in_executor(None, face_cropped, image_path, ratio)
+            turn = await on_gpu(ditto_core.ThreadedTurn, r, image, opts["size"], live_seed=req.session or req.audio)
+            out.json({"type": "start", "prepare_s": turn.prepare_s, "chunk_seconds": r.slice_seconds, "fps": r.fps,
+                      "face": face, "since_request_s": since(), **opts})
+            sender = ChunkSender(out, r, t_req)
+            await stream_threaded(turn, talk_source(q, sender, turn), sender)
+            wall = time.perf_counter() - sender.t0
+            await sender.finish()
+            if producer.done() and producer.exception():
+                raise producer.exception()
+            dur = turn.n_in / r.sr
+            out.json({"type": "end", "avatar": True, "audio_s": dur, "wall_s": wall, "frames": sender.frames,
+                      "wall_rtf": wall / dur if dur else None, "since_request_s": since()})
+            log(f"talk for {who}: heard {heard['text']!r}, {len(parts)} sentences, {dur:.1f} s reply, wall {wall:.1f} s")
+    except asyncio.CancelledError:  # the page stopped the reply (barge-in) or went away
+        log(f"talk stopped by {who} after {sender.n if sender else 0} chunks")
+        raise
+    except Exception as e:
+        log(f"talk error for {who}: {type(e).__name__}: {e}")
+        out.json({"type": "error", "message": f"{type(e).__name__}: {getattr(e, 'detail', None) or e}"})
+    finally:
+        if producer and not producer.done():
+            producer.cancel()
+        if sender:
+            sender.cancel()
+
+
+@app.post("/api/talk")
+async def talk(req: TalkReq, request: Request):
+    who = request.client.host if request.client else "?"
+    log(f"talk request from {who}: turn {req.turn}, avatar {req.avatar}")
+    out = Frames()
+    task = asyncio.create_task(run_talk(req, out, who))
+    task.add_done_callback(lambda _: out.q.put_nowait(None))
+
+    async def body():
+        try:
+            while (item := await out.q.get()) is not None:
+                yield item
+        finally:
+            task.cancel()
+
+    return StreamingResponse(body(), media_type="application/octet-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 app.mount("/outputs", StaticFiles(directory=BENCH / "outputs"), name="outputs")
 app.mount("/runtime", StaticFiles(directory=RUNTIME), name="runtime")
 
 
 def main():
-    global runner, server_cfg
+    global runner, server_cfg, bot
     load_env(BENCH / ".env")
     env = os.environ.get
     ap = argparse.ArgumentParser()
@@ -660,6 +802,10 @@ def main():
               flush=True)
 
     runner = DittoRunner(backend=args.backend, device=args.device, overlap=args.overlap)
+    try:
+        bot = VoiceBot(RUNTIME, sr=runner.sr)
+    except Exception as e:  # e.g. httpx not installed: everything but the Talk page still works
+        print(f"WARNING: Talk page off: {type(e).__name__}: {e}", flush=True)
     t = time.perf_counter()
     if not args.no_warmup:  # first MPS/cuDNN calls are slow; warm every path once
         warm = runner.load_audio(ditto_core.ROOT / "example/audio.wav")[: runner.sr * 2]

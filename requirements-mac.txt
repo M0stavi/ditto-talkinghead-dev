@@ -22,4 +22,5 @@ tqdm
 fastapi
 uvicorn
 python-multipart
+httpx  # Talk page: STT/TTS calls (bench/voicebot.py)
 psutil
