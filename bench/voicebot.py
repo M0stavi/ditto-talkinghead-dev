@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -37,6 +38,13 @@ import numpy as np
 STT_MAX_S = 25.0
 TTS_MAX_CHARS = 2000
 HISTORY_TURNS = 10  # earlier messages sent to the LLM
+MIN_SENTENCE_CHARS = 15  # shorter pieces ("জি।", "ধন্যবাদ।") are merged into the next sentence: one TTS call each costs ~0.6 s
+LONG_CUT_CHARS = 200  # a piece this long with no end mark is cut at a comma, else (past NO_COMMA_CUT_CHARS) at a space
+NO_COMMA_CUT_CHARS = 300
+TRIM_KEEP_S = 0.08  # silence kept at each end of a TTS sentence when trimming
+# Words that end with "." but do not end a sentence (Bangla and English titles/abbreviations), compared without the dot.
+ABBREVIATIONS = {"ড", "ডা", "মো", "মোছা", "মি", "মিসেস", "মিস", "জনাব", "প্রফেসর", "প্রফ", "সা", "রা", "নং", "লি", "কো",
+                 "dr", "mr", "mrs", "ms", "md", "prof", "st", "vs", "etc", "no", "ltd", "co", "inc", "jr", "sr", "e.g", "i.e"}
 DEFAULT_PROMPT = ("তুমি একজন বন্ধুসুলভ বাংলা ভয়েস সহকারী। সবসময় বাংলায় উত্তর দেবে, ছোট করে, এক থেকে তিনটি বাক্যে। "
                   "তোমার উত্তর জোরে পড়ে শোনানো হবে, তাই মার্কডাউন, তালিকা, ইমোজি, লিংক বা বিশেষ চিহ্ন ব্যবহার করবে না। "
                   "প্রশ্ন বুঝতে না পারলে বিনয়ের সাথে আবার বলতে বলবে।")
@@ -66,6 +74,8 @@ class VoiceBot:
         self.llm_reasoning = env("VOICEBOT_LLM_REASONING")
         self.llm_max_tokens = int(env("VOICEBOT_LLM_MAX_TOKENS", "400"))
         self.prompt = env("VOICEBOT_LLM_PROMPT") or DEFAULT_PROMPT
+        self.trim = env("VOICEBOT_TTS_TRIM", "1") != "0"  # cut silence at the ends of each TTS sentence
+        self.tts_parallel = max(1, int(env("VOICEBOT_TTS_PARALLEL", "2")))  # TTS requests in flight at once
         self.stt_dir = runtime_dir / "stt"  # served at /runtime/stt/ (public without the access code: see AccessGate)
         self.stt_dir.mkdir(parents=True, exist_ok=True)
         self.sr = sr
@@ -73,7 +83,8 @@ class VoiceBot:
 
     def config(self) -> dict:
         return {"stt": self.stt_url, "tts": self.tts_url, "llm": self.llm_model if self.llm == "openai" else "echo",
-                "audio_link": f"{self.audio_base}/runtime/stt/" if self.audio_base else f"relay {self.relay}"}
+                "audio_link": f"{self.audio_base}/runtime/stt/" if self.audio_base else f"relay {self.relay}",
+                "tts_parallel": self.tts_parallel, "tts_trim": self.trim, "min_sentence_chars": MIN_SENTENCE_CHARS}
 
     # ---------------------------------------------------------------- STT
     async def audio_link(self, wav: Path) -> str:
@@ -98,33 +109,45 @@ class VoiceBot:
         return {"text": (r.json().get("text") or "").strip(), "link_s": t1 - t0, "stt_s": time.perf_counter() - t1}
 
     # ---------------------------------------------------------------- reply
-    async def reply_sentences(self, text: str, history: list[dict], info: dict):
-        """The bot's answer, one sentence at a time, as soon as each is complete.
-        info gets "first_s" (seconds to the first sentence) and "error" (the LLM failed; an apology is said instead)."""
+    async def reply_sentences(self, text: str, history: list[dict], info: dict, say: str = ""):
+        """The bot's answer, one sentence at a time, as soon as each is complete (say: speak this text instead, no LLM).
+        Pieces shorter than MIN_SENTENCE_CHARS are joined to the next one.
+        info gets "first_s" (seconds to the first sentence), "merged" (short pieces joined into the sentence just
+        yielded) and "error" (the LLM failed; an apology is said instead)."""
         t0 = time.perf_counter()
-        if not text:
+        if say:
+            chunks = _once(say)
+        elif not text:
             chunks = _once(SORRY_DEAF)
         elif self.llm == "echo":  # two sentences, so sentence-by-sentence TTS is exercised
             chunks = _once(f"আপনি বলেছেন: {text}। আর কিছু জানতে চাইলে বলুন।")
         else:
             chunks = self._llm_any(text, history, info)
-        buf, n = "", 0
+        buf, n, short, merged = "", 0, "", 0  # short: pieces under MIN_SENTENCE_CHARS waiting for the next sentence
         try:
             async for piece in chunks:
                 buf += piece
                 done, buf = split_done(buf)
                 for s in done:
                     if s := speakable(s):
+                        s, merged = (f"{short} {s}", merged + 1) if short else (s, 0)
+                        if len(s) < MIN_SENTENCE_CHARS:
+                            short = s
+                            continue
+                        short = ""
                         info.setdefault("first_s", time.perf_counter() - t0)
+                        info["merged"] = merged
                         n += 1
                         yield s
         except Exception as e:  # rate limit, bad key, network: apologise rather than go silent
             info["error"] = f"{type(e).__name__}: {e}"
-            if n == 0:
+            if n == 0 and not short:
                 buf = SORRY_BUSY
-        if s := speakable(buf):
+        rest = speakable(buf)
+        if short or rest:
+            info["merged"] = (merged + 1 if short and rest else merged) if short else 0
             info.setdefault("first_s", time.perf_counter() - t0)
-            yield s
+            yield f"{short} {rest}".strip()
 
     async def _llm_any(self, text: str, history: list[dict], info: dict):
         """The first model that answers; the next one is tried only if a model fails before giving any text."""
@@ -190,7 +213,10 @@ class VoiceBot:
         if sr != self.sr:
             g = np.gcd(sr, self.sr)
             x = resample_poly(x, self.sr // g, sr // g).astype(np.float32)
-        return {"audio": x, "url": url, "tts_s": t1 - t0, "get_s": t2 - t1, "audio_s": len(x) / self.sr}
+        raw_s = len(x) / self.sr
+        x, lead, tail = trim_silence(x, self.sr) if self.trim else (x, 0.0, 0.0)
+        return {"audio": x, "url": url, "tts_s": t1 - t0, "get_s": t2 - t1, "audio_s": len(x) / self.sr,
+                "raw_s": raw_s, "trim_lead_s": lead, "trim_tail_s": tail}
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -204,21 +230,45 @@ _END = re.compile(r"[।?!]|\.(?=\s)|\n")
 
 
 def split_done(buf: str) -> tuple[list[str], str]:
-    """Complete sentences at the start of a growing text, and the unfinished rest. A long piece without an end mark
-    is cut at a comma, so TTS is not held back."""
-    out = []
-    while True:
-        m = _END.search(buf)
-        if m:
-            out.append(buf[:m.end()].strip())
-            buf = buf[m.end():]
-            continue
-        if len(buf) > 200 and "," in buf[60:]:
-            k = buf.rfind(",") + 1
-            out.append(buf[:k].strip())
-            buf = buf[k:]
-            continue
-        return [s for s in out if s], buf
+    """Complete sentences at the start of a growing text, and the unfinished rest.
+    Ends: । ? ! a new line, or "." followed by a space unless the word before it is an abbreviation (ড. মো. Dr.) or a
+    single letter (initials). Decimals (২.৫) never match (no space). A long piece without an end mark is cut at its last
+    comma after LONG_CUT_CHARS, or at its last space after NO_COMMA_CUT_CHARS, so TTS is not held back."""
+    out, start = [], 0
+    for m in _END.finditer(buf):
+        if m.group() == ".":
+            word = re.split(r"\s", buf[start:m.start()])[-1].lower()
+            if word in ABBREVIATIONS or len("".join(c for c in word if unicodedata.category(c)[0] != "M")) == 1:
+                continue
+        out.append(buf[start:m.end()].strip())
+        start = m.end()
+    buf = buf[start:]
+    while len(buf) > LONG_CUT_CHARS:
+        k = buf.rfind(",") + 1
+        if k < 60:
+            k = buf.rfind(" ") + 1 if len(buf) > NO_COMMA_CUT_CHARS else 0
+        if k < 60:
+            break
+        out.append(buf[:k].strip())
+        buf = buf[k:]
+    return [s for s in out if s], buf
+
+
+def trim_silence(x: np.ndarray, sr: int, keep_s: float = TRIM_KEEP_S) -> tuple[np.ndarray, float, float]:
+    """Cut leading/trailing silence (10 ms frames below 2 % of the peak level, i.e. ~-34 dB), keeping keep_s at each
+    end. Returns (audio, seconds cut at the start, seconds cut at the end)."""
+    hop = max(1, sr // 100)
+    n = len(x) // hop
+    if n < 3:
+        return x, 0.0, 0.0
+    rms = np.sqrt((x[: n * hop].reshape(n, hop) ** 2).mean(axis=1))
+    loud = np.nonzero(rms > max(rms.max() * 0.02, 1e-4))[0]
+    if not len(loud):
+        return x, 0.0, 0.0
+    keep = int(keep_s * sr)
+    a = max(0, loud[0] * hop - keep)
+    b = min(len(x), (loud[-1] + 1) * hop + keep)
+    return x[a:b], a / sr, (len(x) - b) / sr
 
 
 def speakable(s: str) -> str:

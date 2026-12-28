@@ -653,7 +653,7 @@ class ThreadedTurn:
         self.r, sdk = runner, runner.sdk
         self.sdk = sdk
         self.q: queue.Queue = queue.Queue()
-        self.audio: list = []
+        self._aud = np.zeros(SR * 30, dtype=np.float32)  # all audio fed so far = _aud[:n_in] (grows by doubling)
         self.n_in = 0
         self.emitted = 0  # frames handed out by take()
         self.produced = 0  # frames written by Ditto
@@ -698,12 +698,16 @@ class ThreadedTurn:
     def feed(self, slice16k: np.ndarray, last: bool = False) -> None:
         """Push audio; HuBERT runs here (in the caller's thread, as in StreamSDK.run_chunk), the rest in Ditto's threads."""
         slice16k = np.asarray(slice16k, dtype=np.float32)
-        self.audio.append(slice16k)
+        if self.n_in + len(slice16k) > len(self._aud):
+            self._aud = np.concatenate([self._aud, np.zeros(max(len(self._aud), len(slice16k)), np.float32)])
+        self._aud[self.n_in:self.n_in + len(slice16k)] = slice16k
         self.n_in += len(slice16k)
         self.hub_buf = np.concatenate([self.hub_buf, slice16k])
-        if self.live:
-            self.live.on_audio(np.concatenate(self.audio), self.produced)
         total = self.hub_off + len(self.hub_buf)
+        # Blink schedule: only when a HuBERT window will run (no frame can come out before that). Small pieces
+        # (e.g. 20 ms packets) then cost the same as 0.4 s ones instead of recomputing on every call.
+        if self.live and (total >= self.hub_pos + SPLIT_LEN or (last and self.hub_pos < total)):
+            self.live.on_audio(self._aud[:self.n_in], self.produced)
         while True:
             s = self.hub_pos
             if s + SPLIT_LEN <= total:
@@ -760,9 +764,8 @@ class ThreadedTurn:
         if self.ended:  # drop frames rendered for the trailing zero padding
             keep = max(0, self.n_frames - self.emitted)
             frames, times = frames[:keep], times[:keep]
-        allaud = np.concatenate(self.audio) if self.audio else np.zeros(0, np.float32)
         s, e = self.emitted * HOP, (self.emitted + len(frames)) * HOP
-        seg = allaud[s:e]
+        seg = self._aud[s:min(e, self.n_in)].copy()
         if len(seg) < e - s:
             seg = np.pad(seg, (0, e - s - len(seg)))
         self.emitted += len(frames)

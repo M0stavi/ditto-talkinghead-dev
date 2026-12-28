@@ -34,6 +34,22 @@ input[type=range]{width:100%}.hidden{display:none}.mut{color:var(--mut);font-siz
 .arow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
 img.prev{width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
 .row2{display:flex;gap:12px}.row2>*{flex:1}
+.typebox{display:flex;gap:8px;margin-top:10px;max-width:512px;flex-wrap:wrap}.typebox input{flex:1 1 200px;min-width:0;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+.btn{padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);cursor:pointer}.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.sn{border-radius:4px;padding:0 1px;transition:background .12s}.sn.q{opacity:.45}.sn.play{font-weight:700;background:rgba(37,99,235,.22)}
+.sn.x{text-decoration:line-through;color:var(--mut)}.sn.err{color:var(--bad)}
+details.card>summary{font-size:15px;font-weight:600;cursor:pointer;margin-bottom:8px}
+.tl{position:relative;font-size:12px;min-width:560px}
+.tlr{display:flex;border-bottom:1px solid var(--line)}.tll{flex:0 0 220px;padding:4px 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tlt{flex:1;position:relative;height:38px}.tlax .tlt{height:20px}.tlax .tll{color:var(--mut);font-size:11px}
+.tlov{position:absolute;left:220px;right:0;top:0;bottom:0;pointer-events:none}.tlov>div{position:absolute;inset:0}
+.tick{position:absolute;top:2px;color:var(--mut);font-size:10.5px;padding-left:3px}.gl{position:absolute;top:0;bottom:0;border-left:1px dashed var(--line)}
+.bar{position:absolute;height:6px;border-radius:2px}.mk{position:absolute;width:3px;height:10px;top:2px;border-radius:1px}
+.gapm{position:absolute;width:3px;height:10px;background:var(--bad)}.gapl{position:absolute;color:var(--bad);font-size:10px;line-height:1;transform:translateX(calc(-100% - 3px));white-space:nowrap}
+.now{position:absolute;top:0;bottom:0;border-left:2px solid var(--bad)}
+.badge{display:inline-block;padding:0 5px;border-radius:6px;font-size:10.5px;background:var(--chip);margin:0 4px}.badge.done{color:var(--ok)}.badge.error{color:var(--bad)}.badge.cancelled{color:var(--mut);text-decoration:line-through}
+.lg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--mut);margin:4px 0 8px}.lg i{display:inline-block;width:14px;height:6px;border-radius:2px;margin-right:4px;vertical-align:middle}
+td.txt{text-align:left;max-width:260px;overflow:hidden;text-overflow:ellipsis}
 </style>
 </head>
 <body>
@@ -49,6 +65,9 @@ img.prev{width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px so
     <button id="ptt">Hold to talk (or hold Space)</button>
     <div class="meter"><span id="lvl"></span></div>
     <div class="status" id="status"></div>
+    <div class="typebox"><input id="typeIn" type="text" placeholder="Type instead (Enter = Ask bot)">
+      <button class="btn pri" id="sayBtn" title="Skip STT and LLM: the bot speaks this text">Say it</button>
+      <button class="btn" id="askBtn" title="Skip STT: send this text to the LLM as if you said it">Ask bot</button></div>
     <p class="note">Push-to-talk: hold, speak Bangla (up to 25 s), release. Talking while the bot answers stops it (barge-in).
       The reply comes from the LLM shown at the top ("echo" = no LLM: the bot says back what it heard).</p>
   </div>
@@ -79,6 +98,17 @@ img.prev{width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px so
     </div>
   </div>
 </div>
+<details class="card" open><summary>Sentence timeline</summary>
+  <div class="lg"><span><i style="background:#a855f7;width:3px;height:10px"></i>LLM finished sentence</span><span><i style="background:#f59e0b"></i>TTS</span>
+    <span><i style="background:#cbd5e1"></i>Wait (audio ready, not fed yet)</span><span><i style="background:#2563eb"></i>Fed to avatar</span>
+    <span><i style="background:#0d9488"></i>Frames sent</span><span><i style="background:#16a34a"></i>Played (browser)</span><span><i style="background:var(--bad);width:3px;height:10px"></i>Silence gap fed before</span></div>
+  <div class="tw"><div class="tl"><div id="tlRows"></div><div class="tlov"><div id="tlGrid"></div><div><div class="now" id="tlNow" style="display:none"></div></div></div></div></div>
+  <p class="note">Current (or last) turn, seconds since the request. Server times start when the server received it, browser "Played" times when this page sent it.</p>
+</details>
+<details class="card" open><summary>Sentence log</summary>
+  <div class="tw"><table id="slog"></table></div>
+  <div class="arow"><button class="btn" id="slogDl">Download log (JSON)</button><span class="mut" id="slogInfo"></span></div>
+</details>
 <div class="card"><h2>Timing per turn (seconds)</h2>
   <div class="tw"><table id="times"><tr><th>#</th><th>Recording</th><th>Upload</th><th>Audio link</th><th>STT</th><th>LLM 1st sentence</th>
     <th>First TTS</th><th>Avatar start</th><th>Release → first sound</th><th>Reply audio</th><th>Wall ÷ audio</th></tr></table></div>
@@ -173,6 +203,9 @@ function makePlayer(v){
 
 // ---------------- barge-in: stop whatever the bot is doing
 function stopBot(){
+  if(cur&&TL.c===cur){  // barge-in: sentences not finished yet are cancelled (the stream is aborted, the server sends nothing more)
+    for(const r of Object.values(TL.recs))if(!['done','error','cancelled'].includes(r.status)){r.status='cancelled';r.cancelled_by='browser'}
+    TL.playing=null;TL.audIdx=null;paintAll(cur);TL.dirty=true}
   if(cur){cur.ctl.abort();cur.stopped=true;cur=null}
   const v=$('#out');v.pause();v.onplaying=null;v.removeAttribute('src');v.load();v.poster=imgUrl();
   const a=$('#aud');a.pause();a.onended=null;a.onplaying=null;a.removeAttribute('src');a.load();
@@ -206,46 +239,67 @@ ptt.addEventListener('pointerup',pttUp);ptt.addEventListener('pointercancel',ptt
 addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat&&e.target.tagName!=='SELECT'&&e.target.tagName!=='INPUT'){e.preventDefault();pttDown()}});
 addEventListener('keyup',e=>{if(e.code==='Space'){e.preventDefault();pttUp()}});
 
+// ---------------- typed turns: "say" = speak this text as the reply, "ask" = send it to the LLM (both skip recording/upload/STT)
+function typedTurn(kind){
+  const inp=$('#typeIn'),text=inp.value.trim();if(!text){say('Type something first.');return}
+  if(rec)return;
+  stopBot();
+  const tRel=performance.now(),row=addRow(null);for(const i of [1,2,3,4])row.set(i,'—');
+  chat('user',text,kind==='say'?'typed · Say it (the bot speaks this)':'typed · Ask bot');
+  talk('',tRel,row,{[kind]:text});  // the request body (and its history) is built before talk() first awaits
+  if(kind==='ask')history.push({role:'user',text});
+  inp.value=''}
+$('#sayBtn').onclick=()=>typedTurn('say');$('#askBtn').onclick=()=>typedTurn('ask');
+$('#typeIn').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();typedTurn('ask')}});
+
 function addRow(secs){const t=$('#times'),tr=t.insertRow(1),k=++nTurn;for(let i=0;i<11;i++)tr.insertCell().textContent='–';
   tr.cells[0].textContent=k;tr.cells[1].textContent=f2(secs);return {k,set:(i,v)=>tr.cells[i].textContent=typeof v==='number'?f2(v):v}}
 function chat(role,text,meta=''){const d=document.createElement('div');d.className='msg '+role;d.textContent=text;
   if(meta){const s=document.createElement('small');s.textContent=meta;d.appendChild(s)}$('#chat').appendChild(d);$('#chat').scrollTop=1e9;return d}
 
 // ---------------- one turn: /api/talk streams JSON events, plus video/audio fMP4 when the avatar is on
-async function talk(id,tRel,row){
-  const avatar=$('#avatarOn').checked,c={ctl:new AbortController(),stopped:false};cur=c;
+async function talk(id,tRel,row,typed){
+  const avatar=$('#avatarOn').checked,c={ctl:new AbortController(),stopped:false,typed:!!typed};cur=c;newTurnLog(c,row.k,avatar);
   const since=()=>(performance.now()-tRel)/1000;let meta=null,player=null,first=false;const queue=[];
   const firstSound=()=>{if(first||c.stopped)return;first=true;row.set(8,since());say('Bot is speaking…')};
   const v=$('#out'),a=$('#aud');
-  if(avatar){player=makePlayer(v);v.play().catch(()=>{});v.pause();v.onplaying=firstSound;v.onended=()=>{if(cur===c){cur=null;say('Your turn.')}}}
+  if(avatar){player=makePlayer(v);v.play().catch(()=>{});v.pause();v.onplaying=()=>{if(TL.c===c)TL.vStarted=true;firstSound()};
+    v.onended=()=>{if(cur===c){cur=null;say('Your turn.')}}}
   // audio only: play the TTS links one after another; c.waiting = the last one finished before the next arrived
   const playNext=()=>{
     if(c.stopped)return;
     const u=queue.shift();
-    if(!u){c.waiting=true;if(c.ended&&cur===c){cur=null;say('Your turn.')}return}
-    c.waiting=false;a.src=u;a.onplaying=firstSound;a.onended=playNext;a.play().catch(e=>say('Audio blocked: '+e.message))};
+    if(!u){c.waiting=true;if(TL.c===c)TL.audIdx=null;if(c.ended&&cur===c){cur=null;say('Your turn.')}return}
+    c.waiting=false;a.src=u.url;a.onplaying=()=>{if(TL.c===c)TL.audIdx=u.index;firstSound()};a.onended=playNext;a.play().catch(e=>say('Audio blocked: '+e.message))};
   const handle=(kind,p)=>{
     if(kind===1){player.push(p,meta.frames/meta.fps);return}
     if(kind===2){player.pushAudio(p);return}
     const m=JSON.parse(new TextDecoder().decode(p));
-    if(m.type==='heard'){row.set(3,m.link_s);row.set(4,m.stt_s);chat('user',m.text||'(nothing heard)',`STT ${f2(m.stt_s)} s`);history.push({role:'user',text:m.text});say('Thinking…')}
-    else if(m.type==='reply_part'){  // the reply as it streams in, one sentence at a time
-      if(m.index===0){row.set(5,m.llm_first_s);c.bubble=chat('bot',m.text)}else c.bubble.firstChild.textContent+=' '+m.text;$('#chat').scrollTop=1e9}
+    if(m.type==='heard'){if(c.typed){say('Thinking…');return}  // typed turn: the user bubble/history are already there
+      row.set(3,m.link_s);row.set(4,m.stt_s);chat('user',m.text||'(nothing heard)',`STT ${f2(m.stt_s)} s`);history.push({role:'user',text:m.text});say('Thinking…')}
+    else if(m.type==='reply_part'){  // the reply as it streams in, one sentence (span) at a time
+      const i=m.index??Object.keys(c.spans||{}).length;if(i===0)row.set(5,m.llm_first_s);
+      const r=TL.c===c?TL.recs[i]:null;setSpan(c,i,r&&r.text||m.text)}
+    else if(m.type==='sentence'){if(TL.c!==c||m.index==null)return;  // full record each time: replace ours, keep the browser's play times
+      const old=TL.recs[m.index]||{};TL.recs[m.index]={...m,t_play_start:old.t_play_start??null,t_play_end:old.t_play_end??null};
+      if(TL.recs[m.index].status==null)TL.recs[m.index].status=old.status??null;
+      setSpan(c,m.index,m.text);TL.dirty=true}
+    else if(m.type==='turn_log'){if(TL.c===c){TL.logPath=m.path;TL.dirty=true}}
     else if(m.type==='reply'){if(m.text)history.push({role:'bot',text:m.text});
-      if(m.llm_error){const s=document.createElement('small');s.textContent='LLM error: '+m.llm_error;(c.bubble||chat('bot','')).appendChild(s)}}
+      if(m.llm_error){const s=document.createElement('small');s.textContent='LLM error: '+m.llm_error;bubbleOf(c).appendChild(s)}}
     else if(m.type==='tts'){if(m.index===0)row.set(6,m.tts_s+m.get_s);c.aud=(c.aud||0)+m.audio_s;row.set(9,c.aud);
-      if(!avatar){queue.push(m.url);if(m.index===0||c.waiting)playNext()}}
+      if(!avatar){queue.push({url:m.url,index:m.index});if(m.index===0||c.waiting)playNext()}}
     else if(m.type==='start')row.set(7,m.since_request_s);
     else if(m.type==='chunk')meta=m;
     else if(m.type==='end'){c.ended=true;if(avatar){player.end();row.set(9,m.audio_s);row.set(10,m.wall_rtf)}else if(c.waiting)playNext()}
     else if(m.type==='error'){say('Error: '+m.message);if(cur===c)cur=null}};
-  let r;
+  let r;TL.tFetch=performance.now();
   try{r=await fetch('/api/talk',{method:'POST',headers:{'Content-Type':'application/json'},signal:c.ctl.signal,
     body:JSON.stringify({audio:id,avatar,...OPTS(),
-      history:history.slice(-10),session:SESSION,turn:row.k})})}
-  catch(e){if(!c.stopped)say('Could not reach the server: '+e.message);return}
-  if(!r.ok){say(`Server error ${r.status}: ${await r.text()}`);return}
-  say('Listening to you (STT)…');
+      history:history.slice(-10),session:SESSION,turn:row.k,...(typed||{})})})}
+  catch(e){if(!c.stopped)say('Could not reach the server: '+e.message);if(cur===c)cur=null;return}
+  if(!r.ok){say(`Server error ${r.status}: ${await r.text()}`);if(cur===c)cur=null;return}
+  say(typed?(typed.say?'Speaking your text…':'Thinking…'):'Listening to you (STT)…');
   const rd=r.body.getReader();let buf=new Uint8Array(0);
   try{for(;;){const {done,value}=await rd.read();if(done)break;
       const nb=new Uint8Array(buf.length+value.length);nb.set(buf);nb.set(value,buf.length);buf=nb;
@@ -253,6 +307,91 @@ async function talk(id,tRel,row){
         handle(buf[0],buf.slice(5,5+n));buf=buf.slice(5+n)}}}
   catch(e){if(!c.stopped)say('The stream dropped: '+e.message)}
 }
+
+// ---------------- per-sentence records (server "sentence" events + browser play times): highlighting, timeline, log
+let TL={k:0,recs:{},tFetch:null,c:null,avatar:false,logPath:null,T:4,dirty:true,pdirty:false,live:false,lastR:0,playing:null,audIdx:null,vStarted:false};
+const FINAL=['done','error','cancelled'], SCLS={queued:'q',tts:'q',cancelled:'x',error:'err'};
+const num=x=>x!=null&&x!==''&&isFinite(x)?+x:null, d2=x=>num(x)==null?'—':num(x).toFixed(2);
+const esc=s=>String(s??'').replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+const recList=()=>Object.values(TL.recs).sort((a,b)=>a.index-b.index);
+const recOf=i=>TL.recs[i]||(TL.recs[i]={index:i,status:null});
+const nowS=()=>TL.tFetch!=null?(performance.now()-TL.tFetch)/1000:null;
+function newTurnLog(c,k,avatar){
+  if(TL.c&&TL.c.spans)for(const s of Object.values(TL.c.spans))s.classList.remove('play');
+  TL={k,recs:{},tFetch:null,c,avatar,logPath:null,T:4,dirty:true,pdirty:false,live:true,lastR:0,playing:null,audIdx:null,vStarted:false}}
+function bubbleOf(c){if(!c.bubble){c.bubble=chat('bot','');c.txt=document.createElement('span');c.bubble.prepend(c.txt);c.spans={}}return c.bubble}
+function setSpan(c,i,text){
+  bubbleOf(c);let s=c.spans[i];
+  if(!s){s=document.createElement('span');s.dataset.i=i;c.spans[i]=s;
+    const after=[...c.txt.children].find(x=>+x.dataset.i>i);c.txt.insertBefore(s,after||null)}
+  if(text)s.textContent=text+' ';
+  paintSpan(c,i);$('#chat').scrollTop=1e9}
+function paintSpan(c,i){
+  const s=i!=null&&c&&c.spans&&c.spans[i];if(!s)return;const r=TL.c===c?TL.recs[i]:null;
+  s.className='sn '+(r&&SCLS[r.status]||'')+(TL.c===c&&TL.playing===i?' play':'');
+  s.title=`S${+i+1}`+(r&&r.status?' · '+r.status:'')}
+function paintAll(c){if(c&&c.spans)for(const i of Object.keys(c.spans))paintSpan(c,+i)}
+
+function tick(){
+  requestAnimationFrame(tick);
+  const live=!!TL.c&&cur===TL.c, now=nowS();
+  if(TL.live&&!live){TL.live=false;TL.dirty=true}
+  let idx=null,adv=false;  // which sentence is audible now; adv = playback is moving (not stalled)
+  if(live){
+    if(TL.avatar){const v=$('#out');
+      if(TL.vStarted&&!v.ended){const t=v.currentTime;
+        for(const r of Object.values(TL.recs)){const a=num(r.feed_start_s),b=num(r.feed_end_s);if(a!=null&&b!=null&&a<=t&&t<b){idx=r.index;break}}
+        adv=!v.paused}}
+    else{const a=$('#aud');if(TL.audIdx!=null&&!a.paused&&!a.ended){idx=TL.audIdx;adv=true}}}
+  if(idx!==TL.playing){const p=TL.playing;TL.playing=idx;paintSpan(TL.c,p);paintSpan(TL.c,idx);TL.dirty=true}
+  if(idx!=null&&adv&&now!=null){const r=recOf(idx);if(r.t_play_start==null){r.t_play_start=now;TL.dirty=true}r.t_play_end=now;TL.pdirty=true}
+  if(live&&now!=null&&now>TL.T)TL.dirty=true;
+  const t=performance.now();
+  if(TL.dirty||(TL.pdirty&&t-TL.lastR>250)){renderTL();TL.dirty=TL.pdirty=false;TL.lastR=t}
+  const nl=$('#tlNow');
+  if(live&&now!=null){nl.style.display='';nl.style.left=Math.min(100,now/TL.T*100)+'%'}else nl.style.display='none';
+}
+
+function renderTL(){
+  const L=recList(),now=TL.live?nowS()||0:0;
+  const K=['t_text','t_tts_start','t_tts_done','t_fed_first','t_fed_last','t_first_sent','t_last_sent','t_play_start','t_play_end'];
+  let mx=now;for(const r of L)for(const k of K)if(num(r[k])!=null)mx=Math.max(mx,num(r[k]));
+  const step=mx<=10?1:mx<=24?2:5, T=Math.max(2,Math.ceil((mx*1.1+0.3)/step)*step);TL.T=T;
+  const P=x=>(x/T*100)+'%';
+  let ticks='',grid='';for(let s=0;s<=T+1e-9;s+=step){ticks+=`<span class="tick" style="left:${P(s)}">${s}s</span>`;grid+=`<i class="gl" style="left:${P(s)}"></i>`}
+  const bar=(lane,a,b,col,lbl)=>{a=num(a);b=num(b);if(a==null||b==null)return'';if(b<a)b=a;
+    return `<i class="bar" style="top:${4+lane*8}px;left:${P(a)};width:max(2px,${(b-a)/T*100}%);background:${col}" title="${esc(`${lbl}: ${a.toFixed(2)} → ${b.toFixed(2)} s (${(b-a).toFixed(2)} s)`)}"></i>`};
+  let rows=`<div class="tlr tlax"><div class="tll">S# · status · text</div><div class="tlt">${ticks}</div></div>`;
+  if(!L.length)rows+=`<div class="tlr"><div class="tll mut">No sentences yet.</div><div class="tlt"></div></div>`;
+  for(const r of L){const txt=r.text||(TL.c&&TL.c.spans&&TL.c.spans[r.index]?TL.c.spans[r.index].textContent.trim():''),st=r.status||'?';
+    let h='';
+    if(num(r.t_text)!=null)h+=`<i class="mk" style="left:${P(num(r.t_text))};background:#a855f7" title="LLM finished it at ${d2(r.t_text)} s"></i>`;
+    h+=bar(0,r.t_tts_start,r.t_tts_done,'#f59e0b','TTS')+bar(0,r.t_tts_done,r.t_fed_first,'#cbd5e1','Wait')
+      +bar(1,r.t_fed_first,r.t_fed_last,'#2563eb','Fed')+bar(2,r.t_first_sent,r.t_last_sent,'#0d9488','Frames sent')
+      +bar(3,r.t_play_start,r.t_play_end,'#16a34a','Played (browser)');
+    if(num(r.gap_before_s)>0&&num(r.t_fed_first)!=null)
+      h+=`<i class="gapm" style="top:10px;left:${P(num(r.t_fed_first))}" title="${d2(r.gap_before_s)} s silence fed before it (its TTS was late)"></i><span class="gapl" style="top:10px;left:${P(num(r.t_fed_first))}">gap ${num(r.gap_before_s).toFixed(1)} s</span>`;
+    rows+=`<div class="tlr"><div class="tll" title="${esc(txt)}"><b>S${r.index+1}</b><span class="badge ${esc(st)}">${esc(st)}</span>${esc(txt.length>30?txt.slice(0,30)+'…':txt)}</div><div class="tlt">${h}</div></div>`}
+  $('#tlRows').innerHTML=rows;$('#tlGrid').innerHTML=grid;
+  // log table
+  const H=['#','Status','Text','Merged','LLM done','TTS s','Audio s','Trim lead/tail','Gap before','Stream pos','Frames','First sent','Played'];
+  const fr=(a,b)=>num(a)==null&&num(b)==null?'—':`${num(a)??'—'}–${num(b)??'—'}`;
+  let tb='<tr>'+H.map(x=>`<th>${x}</th>`).join('')+'</tr>';
+  for(const r of L){const txt=r.text||'';
+    tb+=`<tr><td>S${r.index+1}</td><td>${esc(r.status||'—')}${r.error?` <span style="color:var(--bad)" title="${esc(r.error)}">!</span>`:''}</td>`
+      +`<td class="txt" title="${esc(txt)}">${esc(txt.length>40?txt.slice(0,40)+'…':txt)||'—'}</td><td>${num(r.merged)??'—'}</td><td>${d2(r.t_text)}</td><td>${d2(r.tts_s)}</td>`
+      +`<td>${d2(r.audio_s)}</td><td>${d2(r.trim_lead_s)} / ${d2(r.trim_tail_s)}</td><td${num(r.gap_before_s)>0?' style="color:var(--bad)"':''}>${d2(r.gap_before_s)}</td>`
+      +`<td>${d2(r.feed_start_s)}–${d2(r.feed_end_s)}</td><td>${fr(r.frame_start,r.frame_end)}</td><td>${d2(r.t_first_sent)}</td><td>${d2(r.t_play_start)}–${d2(r.t_play_end)}</td></tr>`}
+  $('#slog').innerHTML=tb;
+  $('#slogInfo').textContent=(TL.k?`Turn ${TL.k} · ${L.length} sentence${L.length===1?'':'s'}`:'No turn yet')+(TL.logPath?` · server log: ${TL.logPath}`:'');
+}
+$('#slogDl').onclick=()=>{
+  const data={turn:TL.k,session:SESSION,server_log:TL.logPath,avatar:TL.avatar,
+    time_base:'t_* = s since the server received the request; t_play_* = s since this page sent it (browser)',records:recList()};
+  const b=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),l=document.createElement('a');
+  l.href=URL.createObjectURL(b);l.download=`talk_${SESSION}_turn${TL.k}.json`;document.body.appendChild(l);l.click();l.remove();setTimeout(()=>URL.revokeObjectURL(l.href),2000)};
+renderTL();requestAnimationFrame(tick);
+
 init().catch(e=>say('Error: '+e.message));
 </script>
 </body>

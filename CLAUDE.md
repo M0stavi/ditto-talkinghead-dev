@@ -67,6 +67,10 @@ python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https
   Gemini, streamed sentence by sentence) → REVE TTS (:8072, 24 kHz wav link) → ThreadedTurn fed
   as sentences arrive (`talk_source`: silence when TTS is late; at most 3 s queued ahead of rendered frames, because
   Ditto's threads cannot drop queued work on barge-in). API docs: https://sttsapi.revesoft.com:8073/
+  Sentences: split at । ? ! new line, "."+space except abbreviations/initials (`split_done`); pieces < 15 chars merged
+  into the next; TTS for 2 at once (`VOICEBOT_TTS_PARALLEL`), queued in order; silence trimmed (`trim_silence`).
+  `SentenceLog` tracks each sentence (TTS, stream position, frames, sent) → `sentence` events (timeline + log on the
+  page) and `runtime/ui/talk_logs/<session>.jsonl`. Typed test input: TalkReq `say` (no STT/LLM) / `ask` (no STT).
 
 ## Ditto facts worth knowing
 - Online settings: 10 DDIM steps, overlap 70 → a chunk is 80 − 70 = 10 frames = 0.4 s at 25 fps.

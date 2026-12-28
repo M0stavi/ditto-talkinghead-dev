@@ -435,6 +435,7 @@ class ChunkSender:
         self.encoding: set = set()
         self.q: asyncio.Queue = asyncio.Queue()
         self.audio = AudioTrack(out, r.sr)
+        self.on_sent = None  # optional callback(start_frame, n_frames) after a chunk went to the browser (Talk log)
         self.task = asyncio.create_task(self._send())
 
     def _avail(self, end_sample: int) -> float:
@@ -485,6 +486,8 @@ class ChunkSender:
             self.out.json(meta)
             self.out.video(path.read_bytes())
             path.unlink(missing_ok=True)
+            if self.on_sent:
+                self.on_sent(meta["start_frame"], meta["frames"])
 
     async def finish(self) -> None:
         await self.q.put(None)
@@ -652,101 +655,249 @@ class TalkReq(GenOpts):
     history: list[dict] = []  # earlier turns [{"role": "user"|"bot", "text": ...}] (for the LLM, once there is one)
     session: str = ""
     turn: int = 0
+    audio: str = ""  # the recording; not needed with say / ask
+    say: str = ""  # typed test input: speak this text as the reply (no STT, no LLM)
+    ask: str = ""  # typed test input: send this text to the LLM as if it was heard (no STT)
 
 
-async def talk_source(q: asyncio.Queue, sender: ChunkSender, turn, lead: float = 0.8, queued_max: float = 3.0):
-    """(slice, last) from TTS sentences as they arrive (None = no more).
+class SentenceLog:
+    """One record per reply sentence, from LLM text to the last video frame sent. Every change goes to the page as a
+    {"type": "sentence"} event carrying the full record; at the end the records go to runtime/talk_logs/<session>.jsonl
+    (and one console line per sentence). All t_* are seconds since the request arrived."""
+    ORDER = ("queued", "tts", "ready", "feeding", "rendering", "done")
+
+    def __init__(self, out, since, req, who: str):
+        self.out, self.since, self.req, self.who = out, since, req, who
+        self.recs: list[dict] = []
+        self.spans: list[tuple[int, int, int]] = []  # (index, first frame, end frame) once its audio has a stream place
+        self.written = False
+
+    def add(self, text: str, merged: int) -> int:
+        self.recs.append({"index": len(self.recs), "status": "queued", "text": text, "merged": merged,
+                          "t_text": self.since()})
+        self.emit(len(self.recs) - 1)
+        return len(self.recs) - 1
+
+    def set(self, i: int, status: str | None = None, **kw) -> None:
+        rec = self.recs[i]
+        rec.update(kw)
+        if status and rec["status"] not in ("cancelled", "error"):
+            if status not in self.ORDER or self.ORDER.index(status) > self.ORDER.index(rec["status"]):
+                rec["status"] = status
+        self.emit(i)
+
+    def emit(self, i: int) -> None:
+        self.out.json({"type": "sentence", **self.recs[i], "since_request_s": self.since()})
+
+    def placed(self, i: int, start: int, end: int, gap: int, sr: int, hop: int) -> None:
+        """Its audio occupies samples [start, end) of the avatar's stream, after `gap` samples of fill silence."""
+        f0, f1 = start // hop, -(-end // hop)
+        self.spans.append((i, f0, f1))
+        self.set(i, "feeding", feed_start_s=start / sr, feed_end_s=end / sr, gap_before_s=gap / sr,
+                 frame_start=f0, frame_end=f1, t_fed_first=self.since())
+
+    def fed_through(self, sample: int, hop: int) -> None:
+        for i, f0, f1 in self.spans:
+            if f1 * hop <= sample and self.recs[i].get("t_fed_last") is None:
+                self.set(i, t_fed_last=self.since())
+
+    def sent(self, start: int, n: int) -> None:
+        end = start + n
+        for i, f0, f1 in self.spans:
+            rec = self.recs[i]
+            if rec.get("t_first_sent") is None and start < f1 and end > f0:
+                self.set(i, "rendering", t_first_sent=self.since())
+            if rec.get("t_last_sent") is None and end >= f1:
+                self.set(i, "done", t_last_sent=self.since())
+                self.console(rec)
+
+    def console(self, rec: dict) -> None:
+        f = lambda k, d=2: "—" if rec.get(k) is None else f"{rec[k]:.{d}f}"  # noqa: E731
+        log(f"[turn {self.req.turn}] S{rec['index'] + 1} {rec['status']:<9} tts {f('tts_s')}s audio {f('audio_s')}s | "
+            f"stream {f('feed_start_s')}–{f('feed_end_s')}s frames {rec.get('frame_start', '—')}–{rec.get('frame_end', '—')} | "
+            f"gap {f('gap_before_s')}s | sent {f('t_first_sent')}–{f('t_last_sent')}s | {rec['text'][:40]!r}")
+
+    def finish(self, status: str, **turn) -> str | None:
+        """Close open records (cancelled on barge-in / error) and append the turn to the JSONL log."""
+        if self.written:
+            return None
+        self.written = True
+        for rec in self.recs:
+            if rec["status"] != "done":
+                rec["status"] = status if status in ("cancelled", "error") else rec["status"]
+                if status in ("cancelled", "error"):
+                    self.console(rec)
+        d = RUNTIME / "talk_logs"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{re.sub(r'[^A-Za-z0-9_-]', '', self.req.session)[:40] or 'nosession'}.jsonl"
+        with path.open("a") as fh:
+            fh.write(json.dumps({"kind": "turn", "turn": self.req.turn, "who": self.who, "status": status,
+                                 "time": time.strftime("%Y-%m-%d %H:%M:%S"), "sentences": len(self.recs), **turn},
+                                ensure_ascii=False) + "\n")
+            for rec in self.recs:
+                fh.write(json.dumps({"kind": "sentence", "turn": self.req.turn, **rec}, ensure_ascii=False) + "\n")
+        return str(path)
+
+
+async def talk_source(q: asyncio.Queue, sender: ChunkSender, turn, lead: float = 0.8, queued_max: float = 3.0,
+                      slog: "SentenceLog | None" = None):
+    """(slice, last) from TTS sentences as they arrive: q holds (index, audio) in reply order, None = no more.
     - When the next sentence is late and the audio fed so far is less than `lead` s ahead of the clock, feed silence,
       so the avatar pauses instead of the video stalling.
     - Feed at most `queued_max` s of audio beyond the frames Ditto has made: its threads cannot drop queued work, so on
-      a barge-in everything already fed is still rendered before the next turn can start."""
+      a barge-in everything already fed is still rendered before the next turn can start.
+    - slog: where each sentence lands in the stream (samples) and the silence fed before it."""
     r = sender.r
     n, fed, done = r.slice_samples, 0, False
     buf = np.zeros(0, np.float32)
+    gap = 0  # fill silence since the last sentence
     while True:
         while fed / r.sr - turn.produced / r.fps > queued_max:
             await asyncio.sleep(0.02)
         while not done and len(buf) < n:
             ahead = sender.t0 + fed / r.sr - time.perf_counter()
             if fed and q.empty() and ahead < lead:
+                gap += n - len(buf)
                 buf = np.concatenate([buf, np.zeros(n - len(buf), np.float32)])
                 break
             try:
-                x = await asyncio.wait_for(q.get(), timeout=max(0.05, ahead - lead) if fed else None)
+                item = await asyncio.wait_for(q.get(), timeout=max(0.05, ahead - lead) if fed else None)
             except asyncio.TimeoutError:
                 continue
-            if x is None:
+            if item is None:
                 done = True
             else:
-                buf = np.concatenate([buf, np.asarray(x, np.float32)])
+                i, x = item
+                x = np.asarray(x, np.float32)
+                if slog:
+                    slog.placed(i, fed + len(buf), fed + len(buf) + len(x), gap, r.sr, ditto_core.HOP)
+                gap = 0
+                buf = np.concatenate([buf, x])
         if done and len(buf) <= n:
+            if slog:
+                slog.fed_through(fed + len(buf), ditto_core.HOP)
             yield buf, True
             return
         sl, buf = buf[:n], buf[n:]
         fed += len(sl)
+        if slog:
+            slog.fed_through(fed, ditto_core.HOP)
         yield sl, False
 
 
 async def run_talk(req: TalkReq, out: Frames, who: str) -> None:
     import soundfile as sf
-    sender = producer = None
+    sender = producer = slog = None
+    status, summary = "error", {}
     try:
         if bot is None:
             raise HTTPException(503, "Talk is off on this server (see its start-up log; e.g. pip install httpx)")
-        wav, image_path, ratio = resolve_audio(req.audio), resolve_image(req.image), resolve_face_ratio(req.face_crop)
-        rec_s = sf.info(str(wav)).duration
-        if rec_s > STT_MAX_S:
-            raise HTTPException(400, f"recording is {rec_s:.1f} s; the STT takes at most {STT_MAX_S:.0f} s")
+        typed = bool(req.say or req.ask)
+        image_path, ratio = resolve_image(req.image), resolve_face_ratio(req.face_crop)
+        wav, rec_s = None, None
+        if not typed:
+            wav = resolve_audio(req.audio)
+            rec_s = sf.info(str(wav)).duration
+            if rec_s > STT_MAX_S:
+                raise HTTPException(400, f"recording is {rec_s:.1f} s; the STT takes at most {STT_MAX_S:.0f} s")
         t_req = time.perf_counter()
         since = lambda: time.perf_counter() - t_req  # noqa: E731
-        heard = await bot.stt(wav, req.session, req.turn)
+        if typed:
+            heard = {"text": req.ask or "", "typed": "say" if req.say else "ask", "link_s": None, "stt_s": None}
+        else:
+            heard = await bot.stt(wav, req.session, req.turn)
         out.json({"type": "heard", "recording_s": rec_s, "since_request_s": since(), **heard})
-        q: asyncio.Queue = asyncio.Queue()
+        slog = SentenceLog(out, since, req, who)
+        q: asyncio.Queue = asyncio.Queue()  # (index, audio) in reply order, None = end
         info: dict = {}
-        parts: list[str] = []
+        sem = asyncio.Semaphore(bot.tts_parallel)
 
-        async def produce():  # LLM reply streamed sentence by sentence; TTS each one, ahead of the avatar
+        async def tts_job(i: int, text: str):
+            async with sem:
+                slog.set(i, "tts", t_tts_start=since())
+                try:
+                    t = await bot.tts(text)
+                except Exception as e:  # noqa: BLE001  one failed sentence is skipped, the rest still plays
+                    slog.set(i, "error", error=f"{type(e).__name__}: {e}", t_tts_done=since())
+                    log(f"talk TTS error for {who}, sentence {i + 1}: {type(e).__name__}: {e}")
+                    return None
+            slog.set(i, "ready", t_tts_done=since(), url=t["url"], tts_s=t["tts_s"], get_s=t["get_s"],
+                     audio_s=t["audio_s"], raw_s=t["raw_s"], trim_lead_s=t["trim_lead_s"], trim_tail_s=t["trim_tail_s"])
+            out.json({"type": "tts", "index": i, "text": text, "url": t["url"], "tts_s": t["tts_s"], "get_s": t["get_s"],
+                      "audio_s": t["audio_s"], "since_request_s": since()})
+            return t
+
+        async def produce():
+            """LLM sentences as they come; TTS for up to bot.tts_parallel of them at once; audio queued in order."""
+            jobs: asyncio.Queue = asyncio.Queue()
+
+            async def read_llm():
+                try:
+                    async for text in bot.reply_sentences(heard["text"], req.history, info, say=req.say):
+                        i = slog.add(text, info.get("merged", 0))
+                        out.json({"type": "reply_part", "index": i, "text": text, "llm_first_s": info.get("first_s"),
+                                  "since_request_s": since()})
+                        jobs.put_nowait((i, asyncio.create_task(tts_job(i, text))))
+                finally:
+                    jobs.put_nowait(None)
+
+            reader = asyncio.create_task(read_llm())
+            pending = []
             try:
-                async for s in bot.reply_sentences(heard["text"], req.history, info):
-                    i = len(parts)
-                    parts.append(s)
-                    out.json({"type": "reply_part", "index": i, "text": s, "llm_first_s": info.get("first_s"),
-                              "since_request_s": since()})
-                    t = await bot.tts(s)
-                    out.json({"type": "tts", "index": i, "text": s, "url": t["url"], "tts_s": t["tts_s"], "get_s": t["get_s"],
-                              "audio_s": t["audio_s"], "since_request_s": since()})
-                    await q.put(t["audio"])
+                while (job := await jobs.get()) is not None:
+                    i, task = job
+                    pending.append(task)
+                    t = await task
+                    if t is not None:
+                        await q.put((i, t["audio"]))
+                await reader
             finally:
+                reader.cancel()
+                for task in pending:
+                    task.cancel()
                 q.put_nowait(None)
-                out.json({"type": "reply", "text": " ".join(parts), "sentences": len(parts), "llm_first_s": info.get("first_s"),
+                texts = [r["text"] for r in slog.recs]
+                out.json({"type": "reply", "text": " ".join(texts), "sentences": len(texts), "llm_first_s": info.get("first_s"),
                           "llm_model": info.get("model"), "llm_error": info.get("error"), "since_request_s": since()})
                 if info.get("error"):
                     log(f"talk LLM error for {who}: {info['error']}")
 
+        summary = {"heard": heard["text"], "typed": heard.get("typed"), "stt_s": heard.get("stt_s"),
+                   "llm_first_s": None, "avatar": req.avatar, "tts_parallel": bot.tts_parallel}
         producer = asyncio.create_task(produce())
         if not req.avatar:
             await producer
+            for rec in slog.recs:
+                if rec["status"] == "ready":
+                    slog.set(rec["index"], "done", audio_only=True)
+            status = "done"
+            summary.update(llm_first_s=info.get("first_s"), llm_model=info.get("model"))
             out.json({"type": "end", "avatar": False, "since_request_s": since()})
-            log(f"talk for {who}: heard {heard['text']!r}, {len(parts)} sentences, audio only")
+            log(f"talk for {who}: heard {heard['text']!r}, {len(slog.recs)} sentences, audio only")
             return
         r = runner
         async with gpu_lock:
             opts = configure(req)
             image, face = await asyncio.get_running_loop().run_in_executor(None, face_cropped, image_path, ratio)
-            turn = await on_gpu(ditto_core.ThreadedTurn, r, image, opts["size"], live_seed=req.session or req.audio)
+            turn = await on_gpu(ditto_core.ThreadedTurn, r, image, opts["size"], live_seed=req.session or req.audio or "typed")
             out.json({"type": "start", "prepare_s": turn.prepare_s, "chunk_seconds": r.slice_seconds, "fps": r.fps,
                       "face": face, "since_request_s": since(), **opts})
             sender = ChunkSender(out, r, t_req)
-            await stream_threaded(turn, talk_source(q, sender, turn), sender)
+            sender.on_sent = slog.sent
+            await stream_threaded(turn, talk_source(q, sender, turn, slog=slog), sender)
             wall = time.perf_counter() - sender.t0
             await sender.finish()
             if producer.done() and producer.exception():
                 raise producer.exception()
             dur = turn.n_in / r.sr
+            status = "done"
+            summary.update(llm_first_s=info.get("first_s"), llm_model=info.get("model"), audio_s=dur, wall_s=wall,
+                           frames=sender.frames, start_s=sender.t0 - t_req)
             out.json({"type": "end", "avatar": True, "audio_s": dur, "wall_s": wall, "frames": sender.frames,
                       "wall_rtf": wall / dur if dur else None, "since_request_s": since()})
-            log(f"talk for {who}: heard {heard['text']!r}, {len(parts)} sentences, {dur:.1f} s reply, wall {wall:.1f} s")
+            log(f"talk for {who}: heard {heard['text']!r}, {len(slog.recs)} sentences, {dur:.1f} s reply, wall {wall:.1f} s")
     except asyncio.CancelledError:  # the page stopped the reply (barge-in) or went away
+        status = "cancelled"
         log(f"talk stopped by {who} after {sender.n if sender else 0} chunks")
         raise
     except Exception as e:
@@ -757,6 +908,10 @@ async def run_talk(req: TalkReq, out: Frames, who: str) -> None:
             producer.cancel()
         if sender:
             sender.cancel()
+        if slog:
+            path = slog.finish(status, **summary)
+            if path and status != "cancelled":
+                out.json({"type": "turn_log", "path": path})
 
 
 @app.post("/api/talk")
