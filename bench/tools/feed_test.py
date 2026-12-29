@@ -164,6 +164,8 @@ def main():
     ap.add_argument("--size", type=int, default=512)
     ap.add_argument("--liveliness", default="off", choices=["off", "c3", "c4", "c5"])
     ap.add_argument("--head_amount", type=float, default=1.3)
+    ap.add_argument("--head_smooth", type=float, default=0.0, help="c4/c5 head one-euro cut-off in Hz (0 = off)")
+    ap.add_argument("--smo_k_d", type=int, default=3, help="Ditto's head-pose moving average in frames (1 = off)")
     ap.add_argument("--repeats", type=int, default=1)
     ap.add_argument("--gap", action="append", default=[], metavar="AT:LEN",
                     help="delivery stops AT s into the speech for LEN s (repeatable), e.g. --gap 1.0:0.5")
@@ -178,8 +180,8 @@ def main():
     live = None
     if args.liveliness != "off":
         live = {"eyes": True, "head": True, "scale": 0.5, "lip": 1.0, "relax": 0.0, "preset": args.liveliness,
-                "head_amount": args.head_amount}
-    r = DittoRunner(backend=args.backend, device=args.device, max_size=args.size, liveliness=live)
+                "head_amount": args.head_amount, "head_smooth": args.head_smooth}
+    r = DittoRunner(backend=args.backend, device=args.device, max_size=args.size, liveliness=live, smo_k_d=args.smo_k_d)
     audio = load_audio(args.audio, r, out)
     feeds = [float(x) for x in args.feeds.split(",")]
     print(f"{r.device} {args.backend} | audio {len(audio) / r.sr:.2f} s | feeds {feeds} ms | realtime {args.realtime} | "

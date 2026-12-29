@@ -71,6 +71,10 @@ python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https
   into the next; TTS for 2 at once (`VOICEBOT_TTS_PARALLEL`), queued in order; silence trimmed (`trim_silence`).
   `SentenceLog` tracks each sentence (TTS, stream position, frames, sent) → `sentence` events (timeline + log on the
   page) and `runtime/ui/talk_logs/<session>.jsonl`. Typed test input: TalkReq `say` (no STT/LLM) / `ask` (no STT).
+  Idle: per-avatar loops in `bench/idle/<avatar stem>.mp4` (gitignored; made by `bench/tools/idle_assets.py` from
+  20 s silence renders, c5 head ×1.3, smo_k_d 7, head_smooth 0.7, seam crossfaded). The page plays the loop under the
+  reply video while the bot is silent (only at Max 512 without face crop, the settings they were rendered with);
+  fades: reply → idle 0.4 s (loop restarts at its first frame), idle → reply 0.3 s.
 
 ## Ditto facts worth knowing
 - Online settings: 10 DDIM steps, overlap 70 → a chunk is 80 − 70 = 10 frames = 0.4 s at 25 fps.

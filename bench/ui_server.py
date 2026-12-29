@@ -174,6 +174,20 @@ def avatar_list():
     return sorted(names, key=lambda n: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", n)])
 
 
+IDLE = BENCH / "idle"  # per-avatar idle loops for the Talk page (bench/tools/idle_assets.py; gitignored)
+IDLE_RENDER = {"size": 512, "face_crop": None}  # the settings the clips were rendered with; the page uses them only then
+
+
+def idle_clips():
+    """Avatar file name -> idle loop URL (?v=mtime so a re-made clip is not served from the browser cache)."""
+    out = {}
+    for a in avatar_list():
+        p = IDLE / f"{Path(a).stem}.mp4"
+        if p.exists():
+            out[a] = f"/idle/{p.name}?v={int(p.stat().st_mtime)}"
+    return out
+
+
 def resolve_image(image: str | None) -> Path:
     if not image or image == "default":
         return UI_IMAGE
@@ -274,6 +288,7 @@ def info():
     items = [{"id": f"bench:{i}", "name": Path(p).name, "duration_s": sf.info(p).duration}
              for i, p in enumerate(audio_list())]
     return {"audios": items, "avatars": avatar_list(), "default_avatar": UI_IMAGE.name, "server": server_cfg,
+            "idle": idle_clips(), "idle_render": IDLE_RENDER,
             "voicebot": bot.config() if bot else None}
 
 
@@ -935,6 +950,8 @@ async def talk(req: TalkReq, request: Request):
 
 app.mount("/outputs", StaticFiles(directory=BENCH / "outputs"), name="outputs")
 app.mount("/runtime", StaticFiles(directory=RUNTIME), name="runtime")
+IDLE.mkdir(exist_ok=True)
+app.mount("/idle", StaticFiles(directory=IDLE), name="idle")
 
 
 def main():

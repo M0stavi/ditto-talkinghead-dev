@@ -56,6 +56,7 @@ HEAD_C4 = {"yaw": (2.2, 0.5, 1.6, 8.0), "pitch": (1.5, 0.6, 1.4, 6.0), "roll": (
 # c5 head: same layout; centre follows at 1/C5_CENTRE per frame, gain measured over the first C5_GAIN_FRAMES
 HEAD_C5 = {"yaw": (3.0, 0.6, 2.0, 12.0), "pitch": (2.0, 0.6, 1.8, 8.0), "roll": (1.2, 0.6, 2.5, 4.0)}
 C5_CENTRE, C5_GAIN_FRAMES = 375.0, 100
+HEAD_SMOOTH_BETA = 0.05  # one-euro filter on the c4/c5 head output: cut-off rises 0.05 Hz per deg/s of head speed
 EYE_OPEN_REF = 1.0  # Ditto eye_open of a "typical" photo (avatars 1-15: 0.81-1.43, median ~0.95)
 _BINS = np.arange(66, dtype=np.float32)
 
@@ -126,17 +127,43 @@ def eye_schedule(n, y, seed, p=None):
     return a, sorted(half_at), sorted(full_at)
 
 
+class OneEuro:
+    """One-euro filter (Casiez et al. 2012) for one head angle, frame by frame: low-pass whose cut-off rises with speed, so
+    small jitter is smoothed strongly while real turns follow with little lag. min_cutoff in Hz (lower = smoother)."""
+
+    def __init__(self, min_cutoff: float, beta: float = HEAD_SMOOTH_BETA, fps: float = 25.0, d_cutoff: float = 1.0):
+        self.mc, self.beta, self.te, self.dc = min_cutoff, beta, 1.0 / fps, d_cutoff
+        self.x = self.dx = None
+
+    def _a(self, cutoff: float) -> float:
+        tau = 1.0 / (2 * np.pi * cutoff)
+        return 1.0 / (1.0 + tau / self.te)
+
+    def __call__(self, x: float) -> float:
+        if self.x is None:
+            self.x, self.dx = x, 0.0
+            return x
+        dx = (x - self.x) / self.te
+        self.dx += self._a(self.dc) * (dx - self.dx)
+        self.x += self._a(self.mc + self.beta * abs(self.dx)) * (x - self.x)
+        return self.x
+
+
 class Liveliness:
     def __init__(self, seed: int = 0, eyes: bool = True, head: bool = True, scale: float = 0.5, lip: float = 1.0,
-                 relax: float = 0.0, preset: str = "c3", head_amount: float = 1.0):
+                 relax: float = 0.0, preset: str = "c3", head_amount: float = 1.0, head_smooth: float = 0.0):
         """scale: eye strength (0.5 suits avatars 1-3). lip: lip multiplier. relax: 0-1. preset: c3 | c4 | c5.
-        head_amount: head motion scale (1 = preset as tuned)."""
+        head_amount: head motion scale (1 = preset as tuned).
+        head_smooth: c4/c5 only, one-euro filter on the final head angles, cut-off in Hz (0 = off; ~1.5 light, ~0.7 strong).
+        Ditto's smo_k_d smooths the raw pose before the c4/c5 gain; this smooths after it, where the gain has enlarged
+        the frame-to-frame jitter. Causal: adds a little lag to head motion only (lips and eyes untouched)."""
         if preset not in ("c3", "c4", "c5"):
             raise ValueError(f"unknown liveliness preset {preset!r}")
         self.seed, self.eyes, self.head = int(seed), bool(eyes), bool(head)
         self.scale, self.lip, self.relax = float(scale), float(lip), float(relax)
         self.preset = preset
         self.head_amount = float(np.clip(head_amount, 0.1, 3.0))
+        self.head_smooth = max(0.0, float(head_smooth or 0.0))
         self.eye_rules = {"c3": EYE_C3, "c4": EYE_C4, "c5": EYE_C5}[preset]
         self.head_gain = self.head and preset in ("c4", "c5")
         self.eye_norm = 1.0
@@ -144,6 +171,7 @@ class Liveliness:
         self.eye_arr = None
         self.lip_dist = None
         self.hstate = {}  # c4/c5 head: axis -> [centre, variance, frames seen]
+        self.hfilt = {}  # c4/c5 head: axis -> OneEuro (head_smooth)
 
     def setup_kwargs(self) -> dict:
         kw = {}
@@ -164,7 +192,7 @@ class Liveliness:
     def attach(self, motion_stitch, source_info) -> None:
         self.ms = motion_stitch
         self.x_s_exp = source_info["x_s_info_lst"][0]["exp"]
-        self.hstate = {}
+        self.hstate, self.hfilt = {}, {}
         if self.preset != "c3" and source_info.get("eye_open_lst"):
             eo = float(np.mean(source_info["eye_open_lst"][0]))
             self.eye_norm = float(np.clip(eo / EYE_OPEN_REF, 0.8, 1.2))
@@ -209,6 +237,11 @@ class Liveliness:
             g = amt * float(np.clip(tgt / np.sqrt(st[1] + 1e-6), lo, hi))
             lim = lim * amt
             want = _deg(x_s_info[k]) + lim * np.tanh(g * dev / lim)
+            if self.head_smooth > 0:
+                f = self.hfilt.get(k)
+                if f is None:
+                    f = self.hfilt[k] = OneEuro(self.head_smooth)
+                want = f(want)
             out[k] = d0[k] + (_logits(want) - x_s_info[k])
         return out
 
