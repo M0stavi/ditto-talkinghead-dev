@@ -66,7 +66,7 @@ td.txt{text-align:left;max-width:260px;overflow:hidden;text-overflow:ellipsis}
     <div class="stage"><video id="idle" muted loop playsinline preload="auto"></video><video id="bridge" muted playsinline preload="auto"></video><video id="out" playsinline></video></div>
     <div class="mut" id="idleInfo"></div>
     <audio id="aud"></audio>
-    <div class="kpis" title="Last turn">
+    <div class="kpis hidden" title="Last turn">  <!-- hidden on request; the readouts still update (remove "hidden" to show) -->
       <div><b id="kTtff">–</b><span>Time to first frame (s)</span><small id="kTtffSub">release → first frame shown here</small></div>
       <div><b id="kRtf">–</b><span>RTF</span><small id="kRtfSub">render time ÷ speech length; &lt; 1 = faster than real time</small></div></div>
     <button id="ptt">Hold to talk (or hold Space)</button>
