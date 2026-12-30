@@ -203,15 +203,32 @@ def idle_bridges():
     return out
 
 
-def bridge_hook(ease: int):
-    """kp_hook: the reply starts exactly at R (x_d = x_s) and eases into its own motion over `ease` frames."""
-    def hook(i, x_s, x_d):
-        if i >= ease:
-            return x_d
-        t = i / ease
-        w = t * t * (3 - 2 * t)
-        return (1 - w) * x_s + w * x_d
-    return hook
+class BridgeHook:
+    """kp_hook for bridged replies: the reply starts exactly at R (x_d = x_s) and eases into its own motion over
+    `ease` frames; after set_tail(), the tail frames (silence after the speech) ease back into R, so the last frame
+    is R = idle loop frame 0 and the page cuts to idle without a fade."""
+
+    def __init__(self, ease: int):
+        self.ease, self.tail_from, self.tail_n = ease, None, 0
+
+    @staticmethod
+    def _w(t):
+        t = min(1.0, max(0.0, t))
+        return t * t * (3 - 2 * t)
+
+    def set_tail(self, speech_samples: int, tail_samples: int, hop: int) -> None:
+        """Call before feeding the tail: frames from ceil(speech/hop) to the end are the tail."""
+        self.tail_from = -(-speech_samples // hop)
+        self.tail_n = -(-(speech_samples + tail_samples) // hop) - self.tail_from
+
+    def __call__(self, i, x_s, x_d):
+        if i < self.ease:
+            w = self._w(i / self.ease)
+            return (1 - w) * x_s + w * x_d
+        if self.tail_from is not None and self.tail_n and i >= self.tail_from:
+            w = self._w((i - self.tail_from + 1) / self.tail_n)  # last tail frame: exactly R
+            return (1 - w) * x_d + w * x_s
+        return x_d
 
 
 def resolve_image(image: str | None) -> Path:
@@ -699,6 +716,7 @@ class TalkReq(GenOpts):
     audio: str = ""  # the recording; not needed with say / ask
     reply_len: str = "normal"  # "short": one short sentence from the LLM (top-bar toggle); "normal": as the prompt says
     bridge: bool = False  # the page bridges idle -> R -> reply: start the reply at R (eased) after a lead silence
+    tail_s: float = 0.4  # bridged replies: silence after the speech, eased back into R (page cuts to idle); 0 = fade
     say: str = ""  # typed test input: speak this text as the reply (no STT, no LLM)
     ask: str = ""  # typed test input: send this text to the LLM as if it was heard (no STT)
 
@@ -783,14 +801,16 @@ class SentenceLog:
 
 
 async def talk_source(q: asyncio.Queue, sender: ChunkSender, turn, lead: float = 0.8, queued_max: float = 3.0,
-                      slog: "SentenceLog | None" = None, lead_silence: float = 0.0):
+                      slog: "SentenceLog | None" = None, lead_silence: float = 0.0, tail_s: float = 0.0,
+                      hook: "BridgeHook | None" = None):
     """(slice, last) from TTS sentences as they arrive: q holds (index, audio) in reply order, None = no more.
     - When the next sentence is late and the audio fed so far is less than `lead` s ahead of the clock, feed silence,
       so the avatar pauses instead of the video stalling.
     - Feed at most `queued_max` s of audio beyond the frames Ditto has made: its threads cannot drop queued work, so on
       a barge-in everything already fed is still rendered before the next turn can start.
     - slog: where each sentence lands in the stream (samples) and the silence fed before it.
-    - lead_silence: seconds of silence before the first sentence (the mouth opens with the first word, not before)."""
+    - lead_silence: seconds of silence before the first sentence (the mouth opens with the first word, not before).
+    - tail_s + hook: seconds of silence after the last sentence; hook.set_tail() makes those frames ease into R."""
     r = sender.r
     n, fed, done = r.slice_samples, 0, False
     buf = np.zeros(int(lead_silence * r.sr), np.float32)
@@ -810,6 +830,10 @@ async def talk_source(q: asyncio.Queue, sender: ChunkSender, turn, lead: float =
                 continue
             if item is None:
                 done = True
+                if tail_s > 0 and hook:
+                    tail = int(tail_s * r.sr)
+                    hook.set_tail(fed + len(buf), tail, ditto_core.HOP)
+                    buf = np.concatenate([buf, np.zeros(tail, np.float32)])
             else:
                 i, x = item
                 x = np.asarray(x, np.float32)
@@ -926,14 +950,18 @@ async def run_talk(req: TalkReq, out: Frames, who: str) -> None:
             image, face = await asyncio.get_running_loop().run_in_executor(None, face_cropped, image_path, ratio)
             bridge = bool(req.bridge and face is None and opts["size"] == IDLE_RENDER["size"]
                           and Path(image).name in idle_bridges())
+            hook = BridgeHook(BRIDGE_EASE) if bridge else None
             turn = await on_gpu(ditto_core.ThreadedTurn, r, image, opts["size"], live_seed=req.session or req.audio or "typed",
-                                kp_hook=bridge_hook(BRIDGE_EASE) if bridge else None)
+                                kp_hook=hook)
             lead_silence = bot.bridge_lead if bridge else 0.0
+            tail_s = min(1.0, max(0.0, float(req.tail_s))) if bridge else 0.0
             out.json({"type": "start", "prepare_s": turn.prepare_s, "chunk_seconds": r.slice_seconds, "fps": r.fps,
-                      "face": face, "bridge": bridge, "lead_silence_s": lead_silence, "since_request_s": since(), **opts})
+                      "face": face, "bridge": bridge, "lead_silence_s": lead_silence, "tail_s": tail_s,
+                      "since_request_s": since(), **opts})
             sender = ChunkSender(out, r, t_req)
             sender.on_sent = slog.sent
-            await stream_threaded(turn, talk_source(q, sender, turn, slog=slog, lead_silence=lead_silence), sender)
+            await stream_threaded(turn, talk_source(q, sender, turn, slog=slog, lead_silence=lead_silence,
+                                                    tail_s=tail_s, hook=hook), sender)
             wall = time.perf_counter() - sender.t0
             await sender.finish()
             if producer.done() and producer.exception():

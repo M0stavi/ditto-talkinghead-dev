@@ -81,6 +81,8 @@ python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https
   with neutral motion, `render_kp(x_s, x_s)`), `<avatar>_bridges.mp4/.json` hold a 9-frame bridge into R after every 5th
   loop frame. The page plays idle → bridge → reply with plain cuts; the server (TalkReq `bridge`) starts the reply at R
   via `ThreadedTurn(kp_hook=...)` (first 8 frames eased out of R) after `VOICEBOT_BRIDGE_LEAD_S` (0.2 s) of silence.
+  Reply end: TalkReq `tail_s` (Settings slider, default 0.4 s) of silence after the last sentence, eased back into R by
+  `BridgeHook`, so the last frame is idle frame 0 and the page cuts to idle (0 = the old 0.4 s fade).
 
 ## Ditto facts worth knowing
 - Online settings: 10 DDIM steps, overlap 70 → a chunk is 80 − 70 = 10 frames = 0.4 s at 25 fps.

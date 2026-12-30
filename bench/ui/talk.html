@@ -84,6 +84,8 @@ td.txt{text-align:left;max-width:260px;overflow:hidden;text-overflow:ellipsis}
   <div>
     <div class="card"><h2>Conversation</h2><div id="chat"></div></div>
     <div class="card"><h2>Settings</h2>
+      <label>Reply end → idle: settle time <b id="tailV">0.4</b> s (after the last word the head and mouth ease back to the idle pose, then a plain cut to idle; 0 = fade as before; avatars with bridges only)</label>
+      <input type="range" id="tail" min="0" max="1" step="0.1" value="0.4">
       <label class="chk"><input type="checkbox" id="avatarOn"> Avatar video (off = TTS audio only; the Mac renders the avatar far slower than real time)</label>
       <label>Avatar</label><select id="img"></select>
       <label>Or upload a photo</label><input type="file" id="iUp" accept="image/*">
@@ -134,6 +136,8 @@ let INFO={}, SIZE=512, STEPS=10, SMO=3, PRESET='c5', PLAY_BUF=-1, imageId='defau
 const SESSION=Math.random().toString(36).slice(2,10), history=[];
 const say=t=>$('#status').textContent=t;
 const seg=(sel,key,set)=>document.querySelectorAll(sel+' button').forEach(b=>b.onclick=()=>{set(b.dataset[key]);document.querySelectorAll(sel+' button').forEach(x=>x.classList.toggle('on',x===b))});
+{const t=localStorage.getItem('tailS');if(t!=null&&isFinite(+t))$('#tail').value=t;$('#tailV').textContent=(+$('#tail').value).toFixed(1)}
+$('#tail').oninput=()=>{$('#tailV').textContent=(+$('#tail').value).toFixed(1);localStorage.setItem('tailS',$('#tail').value)};
 let REPLY_LEN=localStorage.getItem('replyLen')==='normal'?'normal':'short';  // top-bar toggle, remembered in this browser
 document.querySelectorAll('#lenSel button').forEach(b=>b.classList.toggle('on',b.dataset.v===REPLY_LEN));
 seg('#lenSel','v',v=>{REPLY_LEN=v;localStorage.setItem('replyLen',v)});
@@ -341,7 +345,7 @@ async function talk(id,tRel,row,typed){
   c.bridge=avatar&&!!BR&&idleOn;  // ask the server to start the reply at R; the page bridges idle -> R before it
   if(avatar){player=makePlayer(v,c.bridge?()=>bridgeArm(ok=>{c.bridged=ok;player.release()}):null);v.play().catch(()=>{});v.pause();
     v.onplaying=()=>{if(TL.c===c)TL.vStarted=true;if(!c.stopped)fromIdle(c.bridged);firstSound()};
-    v.onended=()=>{if(cur===c){cur=null;say('Your turn.')}if(!c.stopped)toIdle()}}
+    v.onended=()=>{if(cur===c){cur=null;say('Your turn.')}if(!c.stopped)toIdle(c.endCut?0:IDLE_FADE_OUT)}}  // endCut: the reply ends at R
   // audio only: play the TTS links one after another; c.waiting = the last one finished before the next arrived
   const playNext=()=>{
     if(c.stopped)return;
@@ -367,7 +371,8 @@ async function talk(id,tRel,row,typed){
     else if(m.type==='tts'){if(m.index===0)row.set(6,m.tts_s+m.get_s);c.aud=(c.aud||0)+m.audio_s;row.set(10,c.aud);
       if(!avatar){queue.push({url:m.url,index:m.index});if(m.index===0||c.waiting)playNext()}}
     else if(m.type==='start'){row.set(7,m.since_request_s);tStart=performance.now();
-      if(c.bridge&&!m.bridge){c.bridge=false;player.release()}}  // the server could not bridge (settings changed): plain start
+      if(c.bridge&&!m.bridge){c.bridge=false;player.release()}
+      c.endCut=!!(m.bridge&&m.tail_s>0)}  // the server could not bridge (settings changed): plain start
     else if(m.type==='chunk'){meta=m;nChunk++;vSec+=m.frames/m.fps;
       if(nChunk===1){srvFirst=m.since_request_s;row.set(8,srvFirst);$('#kTtffSub').textContent=`server: request → first frame sent ${f2(srvFirst)} s`}
       if(tStart&&vSec>0)$('#kRtf').textContent=f2((performance.now()-tStart)/1000/vSec);$('#kRtfSub').textContent=`live: ${f2(vSec)} s of video received`}
@@ -377,7 +382,7 @@ async function talk(id,tRel,row,typed){
     else if(m.type==='error'){say('Error: '+m.message);if(cur===c){cur=null;if(avatar)toIdle()}}};
   let r;TL.tFetch=performance.now();
   try{r=await fetch('/api/talk',{method:'POST',headers:{'Content-Type':'application/json'},signal:c.ctl.signal,
-    body:JSON.stringify({audio:id,avatar,bridge:!!c.bridge,reply_len:REPLY_LEN,...OPTS(),
+    body:JSON.stringify({audio:id,avatar,bridge:!!c.bridge,tail_s:+$('#tail').value,reply_len:REPLY_LEN,...OPTS(),
       history:history.slice(-10),session:SESSION,turn:row.k,...(typed||{})})})}
   catch(e){if(!c.stopped)say('Could not reach the server: '+e.message);if(cur===c){cur=null;toIdle()}return}
   if(!r.ok){say(`Server error ${r.status}: ${await r.text()}`);if(cur===c){cur=null;toIdle()}return}
