@@ -17,7 +17,7 @@ main{max-width:1200px;margin:0 auto;padding:18px 16px}
 .card h2{font-size:15px;margin:0 0 8px}
 .row{display:flex;gap:16px;flex-wrap:wrap}.row>*{flex:1 1 360px;min-width:0}
 video{width:100%;max-width:512px;aspect-ratio:1;background:#000;border-radius:10px;display:block;object-fit:contain}
-.stage{position:relative;max-width:512px}.stage #idle{position:absolute;top:0;left:0}.stage #out{position:relative}
+.stage{position:relative;max-width:512px}.stage #idle,.stage #bridge{position:absolute;top:0;left:0}.stage #bridge{visibility:hidden}.stage #out{position:relative}
 label{display:block;color:var(--mut);font-size:12px;margin:10px 0 4px}
 select{width:100%;padding:7px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}.seg button{border:0;background:transparent;color:var(--fg);padding:7px 16px;cursor:pointer}.seg button.on{background:var(--acc);color:#fff}
@@ -63,7 +63,7 @@ td.txt{text-align:left;max-width:260px;overflow:hidden;text-overflow:ellipsis}
 <main>
 <div class="row">
   <div class="card">
-    <div class="stage"><video id="idle" muted loop playsinline preload="auto"></video><video id="out" playsinline></video></div>
+    <div class="stage"><video id="idle" muted loop playsinline preload="auto"></video><video id="bridge" muted playsinline preload="auto"></video><video id="out" playsinline></video></div>
     <div class="mut" id="idleInfo"></div>
     <audio id="aud"></audio>
     <div class="kpis" title="Last turn">
@@ -144,22 +144,57 @@ const showImg=()=>{$('#iPrev').src=imgSrc;$('#out').poster=imgUrl();setIdle()};
 // ---------------- idle loop: a per-avatar clip (bench/idle) under the reply video, shown while the bot is not speaking.
 // Reply -> idle: the idle loop restarts at its first frame (near the photo's pose) and the reply fades out over IDLE_FADE_OUT.
 // Idle -> reply: the reply fades in over IDLE_FADE_IN once its first frame plays, then the idle loop pauses at its start.
+// Bridged avatars (bench/idle/<avatar>_bridges.*, bridge_assets.py): the loop starts/ends at R (the photo with neutral
+// motion); when the reply is ready, the idle loop plays on to the next bridge point j, a pre-rendered bridge (j -> R)
+// plays, and the reply, which the server starts exactly at R, follows with a plain cut (no fade).
 const IDLE_FADE_OUT=400, IDLE_FADE_IN=300;let idleUrl=null, idleTimer=null, idleOn=false;
-function idleFor(){const u=imageId.startsWith('avatar:')&&(INFO.idle||{})[imageId.slice(7)],r=INFO.idle_render||{};
-  if(!u)return {url:null,why:imageId.startsWith('avatar:')?'No idle clip for this avatar: the last frame stays on screen.':''};
+const RVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
+let BR=null, idleFrame=-1, BX=null;  // bridge set of the avatar, idle frame on screen, the bridge in progress
+function idleFor(){const name=imageId.startsWith('avatar:')&&imageId.slice(7),u=name&&(INFO.idle||{})[name],r=INFO.idle_render||{};
+  if(!u)return {url:null,why:name?'No idle clip for this avatar: the last frame stays on screen.':''};
   if(SIZE!==r.size||FACE()!=null)return {url:null,why:'Idle clip off: it was rendered at "Max 512" without face crop.'};
-  return {url:u,why:'Idle: per-avatar loop (bench/idle).'}}
+  const b=RVFC?(INFO.idle_bridges||{})[name]:null;
+  return {url:u,bridge:b||null,why:b?'Idle: loop + bridge into the reply (no fade).':'Idle: per-avatar loop (bench/idle).'}}
 const outFade=(op,ms)=>{const v=$('#out');v.style.transition=ms?`opacity ${ms}ms linear`:'none';v.style.opacity=op};
-function setIdle(){const {url,why}=idleFor(),iv=$('#idle');$('#idleInfo').textContent=why;
-  if(url===idleUrl)return;idleUrl=url;clearTimeout(idleTimer);
+function setIdle(){const {url,bridge,why}=idleFor(),iv=$('#idle'),bv=$('#bridge');$('#idleInfo').textContent=why;
+  if(url===idleUrl)return;idleUrl=url;clearTimeout(idleTimer);bridgeCancel();idleFrame=-1;
+  BR=bridge;if(BR){bv.src=BR.url;bv.load()}else{bv.removeAttribute('src');bv.load()}
   if(!url){idleOn=false;iv.pause();iv.removeAttribute('src');iv.load();outFade(1,0);return}
   iv.src=url;iv.load();idleOn=false;if(!cur||cur.ended)toIdle(0)}
 function toIdle(ms=IDLE_FADE_OUT){  // reply finished, stopped or failed: show the idle loop from its first frame
+  bridgeCancel();
   if(!idleUrl||idleOn)return;idleOn=true;const iv=$('#idle');clearTimeout(idleTimer);  // already idle: keep looping, no restart
   try{iv.currentTime=0}catch(_){}iv.play().catch(()=>{});outFade(0,ms)}
-function fromIdle(){  // the reply's first frame is playing: fade it in, then park the idle loop at its start for the next toIdle
-  if(!idleUrl||!idleOn)return;idleOn=false;outFade(1,IDLE_FADE_IN);clearTimeout(idleTimer);
-  idleTimer=setTimeout(()=>{const iv=$('#idle');iv.pause();try{iv.currentTime=0}catch(_){}},IDLE_FADE_IN+50)}
+function fromIdle(cut){  // the reply is playing: show it (cut after a bridge, else fade in), then park the idle loop at its start
+  if(!idleUrl||!idleOn)return;idleOn=false;clearTimeout(idleTimer);
+  const park=()=>{const iv=$('#idle');iv.pause();try{iv.currentTime=0}catch(_){}};
+  if(cut){const v=$('#out'),show=()=>{outFade(1,0);requestAnimationFrame(()=>{const bv=$('#bridge');bv.style.visibility='hidden';bv.pause()});park()};
+    if(RVFC)v.requestVideoFrameCallback(show);else show();return}
+  outFade(1,IDLE_FADE_IN);idleTimer=setTimeout(park,IDLE_FADE_IN+50)}
+// idle frame on screen (exact, from the frame callback), used to pick the bridge
+function trackIdle(){if(!RVFC)return;$('#idle').requestVideoFrameCallback((now,md)=>{
+  if(BR){idleFrame=Math.round(md.mediaTime*BR.fps)%BR.loop_frames;onIdleFrame()}trackIdle()})}
+function bridgeArm(done){  // the reply has enough video buffered: bridge into it, then done(true); done(false) = no bridge
+  if(!BR||!idleOn||idleFrame<0){done(false);return}
+  BX={done,j:-1,ready:false,go:false};bridgeAim(idleFrame+2);
+  BX.timer=setTimeout(()=>bridgeFinish(false),2000)}  // safety: never hold the reply back longer than this
+function bridgeAim(f){  // next bridge point at or after loop frame f; pre-seek the bridges video to its first frame
+  const n=BR.loop_frames,j=Math.ceil(f/BR.every)*BR.every%n,bv=$('#bridge');BX.j=j;BX.ready=false;
+  bv.onseeked=()=>{if(BX&&BX.j===j)BX.ready=true};bv.currentTime=(BR.starts[j]+0.5)/BR.fps}
+function onIdleFrame(){if(!BX||BX.go)return;const n=BR.loop_frames,d=(idleFrame-BX.j+n)%n;
+  if(d===0){if(BX.ready)bridgeGo();else bridgeAim(idleFrame+BR.every)}  // seek not done in time: aim at the next point
+  else if(d<BR.every)bridgeAim(idleFrame+2)}  // frame j was skipped: aim again
+function bridgeGo(){const bv=$('#bridge'),last=BR.starts[BX.j]+BR.len-1;BX.go=true;
+  bv.style.visibility='visible';$('#idle').pause();clearTimeout(BX.timer);
+  BX.timer=setTimeout(()=>{bv.pause();bridgeFinish(true)},(BR.len/BR.fps)*1000+800);
+  const step=()=>bv.requestVideoFrameCallback((now,md)=>{if(!BX)return;
+    if(Math.round(md.mediaTime*BR.fps)>=last){bv.pause();bridgeFinish(true)}else step()});
+  step();bv.play().catch(()=>bridgeFinish(false))}
+function bridgeFinish(ok){if(!BX)return;const d=BX.done;clearTimeout(BX.timer);BX=null;
+  if(!ok){const bv=$('#bridge');bv.pause();bv.style.visibility='hidden';if(idleOn)$('#idle').play().catch(()=>{})}
+  d(ok)}
+function bridgeCancel(){if(BX){clearTimeout(BX.timer);BX=null}const bv=$('#bridge');bv.pause();bv.style.visibility='hidden';
+  if(idleOn&&idleUrl)$('#idle').play().catch(()=>{})}
 $('#img').onchange=()=>{imageId=$('#img').value;if(imageId.startsWith('avatar:'))imgSrc='/media/avatar/'+encodeURIComponent(imageId.slice(7));showImg();cropPreview()};
 $('#iUp').onchange=async e=>{const f=e.target.files[0];if(!f)return;
   try{const fd=new FormData();fd.append('file',f);const r=await fetch('/api/upload',{method:'POST',body:fd});if(!r.ok)throw new Error('upload '+r.status);
@@ -183,7 +218,7 @@ async function init(){
   $('#srv').textContent=`${s.backend||'?'} on ${s.gpu||s.device||'?'} · STT/TTS: REVE · reply: ${vb.llm||'?'} · audio link: ${vb.audio_link||'?'}`;
   $('#img').innerHTML=(INFO.avatars||[]).map(a=>`<option value="avatar:${a}">${a}</option>`).join('');
   if(INFO.default_avatar&&(INFO.avatars||[]).includes(INFO.default_avatar))$('#img').value='avatar:'+INFO.default_avatar;
-  $('#img').onchange();$('#avatarOn').checked=s.device==='cuda';
+  $('#img').onchange();$('#avatarOn').checked=s.device==='cuda';trackIdle();
   if(!micOK()){$('#ptt').disabled=true;say('The microphone needs HTTPS (or http://localhost).')}
 }
 
@@ -214,11 +249,12 @@ async function to16k(parts,rate){let n=0;for(const p of parts)n+=p.length;const 
 
 // ---------------- MSE player (same as the Generate page): per-chunk fMP4 video + one continuous fMP4 audio track
 const VMIME='video/mp4; codecs="avc1.64001e"', AMIME='audio/mp4; codecs="mp4a.40.2"';
-function makePlayer(v){
+function makePlayer(v,onReady){  // onReady: hold playback when it could start, call onReady(); release() plays
   const ms=new MediaSource();v.src=URL.createObjectURL(ms);
-  const auto=PLAY_BUF<0;let vsb=null,asb=null,vq=[],aq=[],ts=0,ended=false,started=false,buf=auto?0.4:PLAY_BUF;
+  const auto=PLAY_BUF<0;let vsb=null,asb=null,vq=[],aq=[],ts=0,ended=false,started=false,buf=auto?0.4:PLAY_BUF,hold=!!onReady,asked=false;
   const ahead=()=>v.buffered.length?v.buffered.end(v.buffered.length-1)-v.currentTime:0;
-  const kick=()=>{if(v.paused&&(ended||ahead()>=buf+0.25)){started=true;v.play().catch(()=>{})}};
+  const kick=()=>{if(v.paused&&(ended||ahead()>=buf+0.25)){if(hold){if(!asked){asked=true;onReady()}return}
+    started=true;v.play().catch(()=>{})}};
   v.onwaiting=()=>{if(!started||ended)return;if(auto)buf=Math.min(buf+0.4,2);if(buf>0)v.pause()};
   const pump=()=>{if(!vsb||ms.readyState!=='open')return;
     if(!vsb.updating&&vq.length){const s=vq.shift();vsb.timestampOffset=s.ts;vsb.appendBuffer(s.bytes)}
@@ -226,7 +262,8 @@ function makePlayer(v){
     if(ended&&!vq.length&&!aq.length&&!vsb.updating&&!asb.updating)try{ms.endOfStream()}catch(_){}};
   ms.addEventListener('sourceopen',()=>{vsb=ms.addSourceBuffer(VMIME);asb=ms.addSourceBuffer(AMIME);vsb.mode=asb.mode='segments';
     for(const sb of [vsb,asb])sb.addEventListener('updateend',()=>{kick();pump()});pump()},{once:true});
-  return {push(bytes,dur){vq.push({bytes,ts});ts+=dur;pump()},pushAudio(bytes){aq.push(bytes);pump()},end(){ended=true;pump();kick()}};
+  return {push(bytes,dur){vq.push({bytes,ts});ts+=dur;pump()},pushAudio(bytes){aq.push(bytes);pump()},end(){ended=true;pump();kick()},
+    release(){if(hold){hold=false;kick()}}};
 }
 
 // ---------------- barge-in: stop whatever the bot is doing
@@ -295,7 +332,9 @@ async function talk(id,tRel,row,typed){
   $('#kRtfSub').textContent='render time ÷ speech length; < 1 = faster than real time';
   let tStart=null,vSec=0,nChunk=0,srvFirst=null;  // live RTF: browser time since the avatar started ÷ video seconds received
   const v=$('#out'),a=$('#aud');
-  if(avatar){player=makePlayer(v);v.play().catch(()=>{});v.pause();v.onplaying=()=>{if(TL.c===c)TL.vStarted=true;if(!c.stopped)fromIdle();firstSound()};
+  c.bridge=avatar&&!!BR&&idleOn;  // ask the server to start the reply at R; the page bridges idle -> R before it
+  if(avatar){player=makePlayer(v,c.bridge?()=>bridgeArm(ok=>{c.bridged=ok;player.release()}):null);v.play().catch(()=>{});v.pause();
+    v.onplaying=()=>{if(TL.c===c)TL.vStarted=true;if(!c.stopped)fromIdle(c.bridged);firstSound()};
     v.onended=()=>{if(cur===c){cur=null;say('Your turn.')}if(!c.stopped)toIdle()}}
   // audio only: play the TTS links one after another; c.waiting = the last one finished before the next arrived
   const playNext=()=>{
@@ -321,7 +360,8 @@ async function talk(id,tRel,row,typed){
       if(m.llm_error){const s=document.createElement('small');s.textContent='LLM error: '+m.llm_error;bubbleOf(c).appendChild(s)}}
     else if(m.type==='tts'){if(m.index===0)row.set(6,m.tts_s+m.get_s);c.aud=(c.aud||0)+m.audio_s;row.set(10,c.aud);
       if(!avatar){queue.push({url:m.url,index:m.index});if(m.index===0||c.waiting)playNext()}}
-    else if(m.type==='start'){row.set(7,m.since_request_s);tStart=performance.now()}
+    else if(m.type==='start'){row.set(7,m.since_request_s);tStart=performance.now();
+      if(c.bridge&&!m.bridge){c.bridge=false;player.release()}}  // the server could not bridge (settings changed): plain start
     else if(m.type==='chunk'){meta=m;nChunk++;vSec+=m.frames/m.fps;
       if(nChunk===1){srvFirst=m.since_request_s;row.set(8,srvFirst);$('#kTtffSub').textContent=`server: request → first frame sent ${f2(srvFirst)} s`}
       if(tStart&&vSec>0)$('#kRtf').textContent=f2((performance.now()-tStart)/1000/vSec);$('#kRtfSub').textContent=`live: ${f2(vSec)} s of video received`}
@@ -331,7 +371,7 @@ async function talk(id,tRel,row,typed){
     else if(m.type==='error'){say('Error: '+m.message);if(cur===c){cur=null;if(avatar)toIdle()}}};
   let r;TL.tFetch=performance.now();
   try{r=await fetch('/api/talk',{method:'POST',headers:{'Content-Type':'application/json'},signal:c.ctl.signal,
-    body:JSON.stringify({audio:id,avatar,...OPTS(),
+    body:JSON.stringify({audio:id,avatar,bridge:!!c.bridge,...OPTS(),
       history:history.slice(-10),session:SESSION,turn:row.k,...(typed||{})})})}
   catch(e){if(!c.stopped)say('Could not reach the server: '+e.message);if(cur===c){cur=null;toIdle()}return}
   if(!r.ok){say(`Server error ${r.status}: ${await r.text()}`);if(cur===c){cur=null;toIdle()}return}

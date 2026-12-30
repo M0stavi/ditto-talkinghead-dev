@@ -75,6 +75,10 @@ python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https
   20 s silence renders, c5 head ×1.3, smo_k_d 7, head_smooth 0.7, seam crossfaded). The page plays the loop under the
   reply video while the bot is silent (only at Max 512 without face crop, the settings they were rendered with);
   fades: reply → idle 0.4 s (loop restarts at its first frame), idle → reply 0.3 s.
+  Bridged avatars (avatar3 so far; `bench/tools/bridge_assets.py`, then `--install`): the loop starts/ends at R (the photo
+  with neutral motion, `render_kp(x_s, x_s)`), `<avatar>_bridges.mp4/.json` hold a 9-frame bridge into R after every 5th
+  loop frame. The page plays idle → bridge → reply with plain cuts; the server (TalkReq `bridge`) starts the reply at R
+  via `ThreadedTurn(kp_hook=...)` (first 8 frames eased out of R) after `VOICEBOT_BRIDGE_LEAD_S` (0.2 s) of silence.
 
 ## Ditto facts worth knowing
 - Online settings: 10 DDIM steps, overlap 70 → a chunk is 80 − 70 = 10 frames = 0.4 s at 25 fps.

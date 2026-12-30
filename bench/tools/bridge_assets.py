@@ -11,11 +11,15 @@ R = render_kp(x_s, x_s). Everything meets at R:
 Outputs in --out/<avatar>/: idle_loop.mp4, idle_kp.npz, bridges.mp4, bridges.json, R.png, preview_*.mp4, check.json
 
   python bench/tools/bridge_assets.py --avatar avatar3 --backend trt
+  python bench/tools/bridge_assets.py --avatar avatar3 --install     # no GPU: put them in bench/idle for the Talk page
+--install copies idle_loop.mp4 -> bench/idle/<avatar>.mp4 and bridges.json -> <avatar>_bridges.json, and re-encodes
+bridges.mp4 -> <avatar>_bridges.mp4 with a keyframe at every bridge start (fast, exact seeks in the browser).
 """
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -83,6 +87,19 @@ def write_mp4(path: Path, frames, audio_wav: Path | None = None, audio_delay_s: 
         raise RuntimeError(f"ffmpeg failed for {path}")
 
 
+def install(src: Path, avatar: str, dst: Path = BENCH / "idle"):
+    dst.mkdir(parents=True, exist_ok=True)
+    meta = json.loads((src / "bridges.json").read_text())
+    g = str(meta["len"])
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src / "bridges.mp4"), "-an", "-c:v", "libx264",
+                    "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-g", g, "-keyint_min", g,
+                    "-sc_threshold", "0", "-bf", "0", "-movflags", "+faststart", str(dst / f"{avatar}_bridges.mp4")],
+                   check=True)
+    shutil.copyfile(src / "idle_loop.mp4", dst / f"{avatar}.mp4")
+    (dst / f"{avatar}_bridges.json").write_text(json.dumps(meta))
+    print(f"installed {avatar}: {dst / (avatar + '.mp4')}, {avatar}_bridges.mp4/.json ({len(meta['starts'])} bridges)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--avatar", default="avatar3")
@@ -98,8 +115,11 @@ def main():
     ap.add_argument("--preview_at", default="100,250", help="loop frames j where the previews bridge into the reply")
     ap.add_argument("--text", default=TEXT)
     ap.add_argument("--out", type=Path, default=BENCH / "outputs" / "bridge")
+    ap.add_argument("--install", action="store_true", help="only copy existing outputs into bench/idle (no GPU)")
     a = ap.parse_args()
     out = a.out / a.avatar
+    if a.install:
+        return install(out, a.avatar)
     out.mkdir(parents=True, exist_ok=True)
     image = BENCH / "avatars" / f"{a.avatar}.jpeg"
 

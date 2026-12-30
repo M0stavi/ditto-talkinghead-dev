@@ -76,6 +76,7 @@ class VoiceBot:
         self.prompt = env("VOICEBOT_LLM_PROMPT") or DEFAULT_PROMPT
         self.trim = env("VOICEBOT_TTS_TRIM", "1") != "0"  # cut silence at the ends of each TTS sentence
         self.tts_parallel = max(1, int(env("VOICEBOT_TTS_PARALLEL", "2")))  # TTS requests in flight at once
+        self.bridge_lead = float(env("VOICEBOT_BRIDGE_LEAD_S", "0.2"))  # silence before the first word on bridged replies
         self.stt_dir = runtime_dir / "stt"  # served at /runtime/stt/ (public without the access code: see AccessGate)
         self.stt_dir.mkdir(parents=True, exist_ok=True)
         self.sr = sr
@@ -84,7 +85,7 @@ class VoiceBot:
     def config(self) -> dict:
         return {"stt": self.stt_url, "tts": self.tts_url, "llm": self.llm_model if self.llm == "openai" else "echo",
                 "audio_link": f"{self.audio_base}/runtime/stt/" if self.audio_base else f"relay {self.relay}",
-                "tts_parallel": self.tts_parallel, "tts_trim": self.trim, "min_sentence_chars": MIN_SENTENCE_CHARS}
+                "tts_parallel": self.tts_parallel, "tts_trim": self.trim, "bridge_lead_s": self.bridge_lead, "min_sentence_chars": MIN_SENTENCE_CHARS}
 
     # ---------------------------------------------------------------- STT
     async def audio_link(self, wav: Path) -> str:

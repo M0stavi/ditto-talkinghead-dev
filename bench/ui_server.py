@@ -178,6 +178,9 @@ IDLE = BENCH / "idle"  # per-avatar idle loops for the Talk page (bench/tools/id
 IDLE_RENDER = {"size": 512, "face_crop": None}  # the settings the clips were rendered with; the page uses them only then
 
 
+BRIDGE_EASE = 8  # reply frames eased out of R (the photo with neutral motion) when the page bridges idle -> reply
+
+
 def idle_clips():
     """Avatar file name -> idle loop URL (?v=mtime so a re-made clip is not served from the browser cache)."""
     out = {}
@@ -186,6 +189,29 @@ def idle_clips():
         if p.exists():
             out[a] = f"/idle/{p.name}?v={int(p.stat().st_mtime)}"
     return out
+
+
+def idle_bridges():
+    """Avatar file name -> bridge set (bridge_assets.py --install): idle loop starts/ends at R, and after every
+    `every`-th loop frame j a `len`-frame bridge into R starts at frame starts[j] of the bridges video."""
+    out = {}
+    for a in avatar_list():
+        st = Path(a).stem
+        j, v = IDLE / f"{st}_bridges.json", IDLE / f"{st}_bridges.mp4"
+        if j.exists() and v.exists():
+            out[a] = {**json.loads(j.read_text()), "url": f"/idle/{v.name}?v={int(v.stat().st_mtime)}"}
+    return out
+
+
+def bridge_hook(ease: int):
+    """kp_hook: the reply starts exactly at R (x_d = x_s) and eases into its own motion over `ease` frames."""
+    def hook(i, x_s, x_d):
+        if i >= ease:
+            return x_d
+        t = i / ease
+        w = t * t * (3 - 2 * t)
+        return (1 - w) * x_s + w * x_d
+    return hook
 
 
 def resolve_image(image: str | None) -> Path:
@@ -288,7 +314,7 @@ def info():
     items = [{"id": f"bench:{i}", "name": Path(p).name, "duration_s": sf.info(p).duration}
              for i, p in enumerate(audio_list())]
     return {"audios": items, "avatars": avatar_list(), "default_avatar": UI_IMAGE.name, "server": server_cfg,
-            "idle": idle_clips(), "idle_render": IDLE_RENDER,
+            "idle": idle_clips(), "idle_bridges": idle_bridges(), "idle_render": IDLE_RENDER,
             "voicebot": bot.config() if bot else None}
 
 
@@ -671,6 +697,7 @@ class TalkReq(GenOpts):
     session: str = ""
     turn: int = 0
     audio: str = ""  # the recording; not needed with say / ask
+    bridge: bool = False  # the page bridges idle -> R -> reply: start the reply at R (eased) after a lead silence
     say: str = ""  # typed test input: speak this text as the reply (no STT, no LLM)
     ask: str = ""  # typed test input: send this text to the LLM as if it was heard (no STT)
 
@@ -755,16 +782,17 @@ class SentenceLog:
 
 
 async def talk_source(q: asyncio.Queue, sender: ChunkSender, turn, lead: float = 0.8, queued_max: float = 3.0,
-                      slog: "SentenceLog | None" = None):
+                      slog: "SentenceLog | None" = None, lead_silence: float = 0.0):
     """(slice, last) from TTS sentences as they arrive: q holds (index, audio) in reply order, None = no more.
     - When the next sentence is late and the audio fed so far is less than `lead` s ahead of the clock, feed silence,
       so the avatar pauses instead of the video stalling.
     - Feed at most `queued_max` s of audio beyond the frames Ditto has made: its threads cannot drop queued work, so on
       a barge-in everything already fed is still rendered before the next turn can start.
-    - slog: where each sentence lands in the stream (samples) and the silence fed before it."""
+    - slog: where each sentence lands in the stream (samples) and the silence fed before it.
+    - lead_silence: seconds of silence before the first sentence (the mouth opens with the first word, not before)."""
     r = sender.r
     n, fed, done = r.slice_samples, 0, False
-    buf = np.zeros(0, np.float32)
+    buf = np.zeros(int(lead_silence * r.sr), np.float32)
     gap = 0  # fill silence since the last sentence
     while True:
         while fed / r.sr - turn.produced / r.fps > queued_max:
@@ -894,12 +922,16 @@ async def run_talk(req: TalkReq, out: Frames, who: str) -> None:
         async with gpu_lock:
             opts = configure(req)
             image, face = await asyncio.get_running_loop().run_in_executor(None, face_cropped, image_path, ratio)
-            turn = await on_gpu(ditto_core.ThreadedTurn, r, image, opts["size"], live_seed=req.session or req.audio or "typed")
+            bridge = bool(req.bridge and face is None and opts["size"] == IDLE_RENDER["size"]
+                          and Path(image).name in idle_bridges())
+            turn = await on_gpu(ditto_core.ThreadedTurn, r, image, opts["size"], live_seed=req.session or req.audio or "typed",
+                                kp_hook=bridge_hook(BRIDGE_EASE) if bridge else None)
+            lead_silence = bot.bridge_lead if bridge else 0.0
             out.json({"type": "start", "prepare_s": turn.prepare_s, "chunk_seconds": r.slice_seconds, "fps": r.fps,
-                      "face": face, "since_request_s": since(), **opts})
+                      "face": face, "bridge": bridge, "lead_silence_s": lead_silence, "since_request_s": since(), **opts})
             sender = ChunkSender(out, r, t_req)
             sender.on_sent = slog.sent
-            await stream_threaded(turn, talk_source(q, sender, turn, slog=slog), sender)
+            await stream_threaded(turn, talk_source(q, sender, turn, slog=slog, lead_silence=lead_silence), sender)
             wall = time.perf_counter() - sender.t0
             await sender.finish()
             if producer.done() and producer.exception():
