@@ -697,6 +697,7 @@ class TalkReq(GenOpts):
     session: str = ""
     turn: int = 0
     audio: str = ""  # the recording; not needed with say / ask
+    reply_len: str = "normal"  # "short": one short sentence from the LLM (top-bar toggle); "normal": as the prompt says
     bridge: bool = False  # the page bridges idle -> R -> reply: start the reply at R (eased) after a lead silence
     say: str = ""  # typed test input: speak this text as the reply (no STT, no LLM)
     ask: str = ""  # typed test input: send this text to the LLM as if it was heard (no STT)
@@ -876,7 +877,8 @@ async def run_talk(req: TalkReq, out: Frames, who: str) -> None:
 
             async def read_llm():
                 try:
-                    async for text in bot.reply_sentences(heard["text"], req.history, info, say=req.say):
+                    async for text in bot.reply_sentences(heard["text"], req.history, info, say=req.say,
+                                                          short=req.reply_len == "short"):
                         i = slog.add(text, info.get("merged", 0))
                         out.json({"type": "reply_part", "index": i, "text": text, "llm_first_s": info.get("first_s"),
                                   "since_request_s": since()})

@@ -71,6 +71,8 @@ python bench/ui_server.py [--backend trt] [--port 8075]          # web UI; https
   into the next; TTS for 2 at once (`VOICEBOT_TTS_PARALLEL`), queued in order; silence trimmed (`trim_silence`).
   `SentenceLog` tracks each sentence (TTS, stream position, frames, sent) → `sentence` events (timeline + log on the
   page) and `runtime/ui/talk_logs/<session>.jsonl`. Typed test input: TalkReq `say` (no STT/LLM) / `ask` (no STT).
+  Reply length (top-bar toggle, TalkReq `reply_len`): "short" adds `SHORT_RULE` (one sentence, ≤ 15 words) to the prompt,
+  caps tokens (`VOICEBOT_LLM_SHORT_MAX_TOKENS`) and stops the LLM after the first sentence; "normal" = the prompt as is.
   Idle: per-avatar loops in `bench/idle/<avatar stem>.mp4` (gitignored; made by `bench/tools/idle_assets.py` from
   20 s silence renders, c5 head ×1.3, smo_k_d 7, head_smooth 0.7, seam crossfaded). The page plays the loop under the
   reply video while the bot is silent (only at Max 512 without face crop, the settings they were rendered with);

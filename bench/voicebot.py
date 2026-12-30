@@ -48,6 +48,9 @@ ABBREVIATIONS = {"ড", "ডা", "মো", "মোছা", "মি", "মিস
 DEFAULT_PROMPT = ("তুমি একজন বন্ধুসুলভ বাংলা ভয়েস সহকারী। সবসময় বাংলায় উত্তর দেবে, ছোট করে, এক থেকে তিনটি বাক্যে। "
                   "তোমার উত্তর জোরে পড়ে শোনানো হবে, তাই মার্কডাউন, তালিকা, ইমোজি, লিংক বা বিশেষ চিহ্ন ব্যবহার করবে না। "
                   "প্রশ্ন বুঝতে না পারলে বিনয়ের সাথে আবার বলতে বলবে।")
+# reply length "short" (Talk page toggle): this rule is added after the system prompt, and only the first sentence is used
+SHORT_RULE = ("এই উত্তরের জন্য বিশেষ নিয়ম, আগের দৈর্ঘ্যের নির্দেশের চেয়ে এটি বেশি গুরুত্বপূর্ণ: "
+              "উত্তর দেবে কেবল একটি ছোট বাক্যে, পনেরো শব্দের মধ্যে।")
 SORRY_BUSY = "দুঃখিত, এই মুহূর্তে উত্তর দিতে পারছি না। একটু পরে আবার চেষ্টা করুন।"
 SORRY_DEAF = "দুঃখিত, আমি শুনতে পাইনি। আবার বলুন।"
 
@@ -73,6 +76,7 @@ class VoiceBot:
         self.llm_timeout = float(env("VOICEBOT_LLM_TIMEOUT", "8"))
         self.llm_reasoning = env("VOICEBOT_LLM_REASONING")
         self.llm_max_tokens = int(env("VOICEBOT_LLM_MAX_TOKENS", "400"))
+        self.llm_short_max_tokens = int(env("VOICEBOT_LLM_SHORT_MAX_TOKENS", "150"))  # reply length "short"
         self.prompt = env("VOICEBOT_LLM_PROMPT") or DEFAULT_PROMPT
         self.trim = env("VOICEBOT_TTS_TRIM", "1") != "0"  # cut silence at the ends of each TTS sentence
         self.tts_parallel = max(1, int(env("VOICEBOT_TTS_PARALLEL", "2")))  # TTS requests in flight at once
@@ -110,9 +114,11 @@ class VoiceBot:
         return {"text": (r.json().get("text") or "").strip(), "link_s": t1 - t0, "stt_s": time.perf_counter() - t1}
 
     # ---------------------------------------------------------------- reply
-    async def reply_sentences(self, text: str, history: list[dict], info: dict, say: str = ""):
+    async def reply_sentences(self, text: str, history: list[dict], info: dict, say: str = "", short: bool = False):
         """The bot's answer, one sentence at a time, as soon as each is complete (say: speak this text instead, no LLM).
         Pieces shorter than MIN_SENTENCE_CHARS are joined to the next one.
+        short: one short sentence (SHORT_RULE added to the prompt, fewer tokens, and the LLM is cut after the first
+        sentence, so a longer answer is never spoken).
         info gets "first_s" (seconds to the first sentence), "merged" (short pieces joined into the sentence just
         yielded) and "error" (the LLM failed; an apology is said instead)."""
         t0 = time.perf_counter()
@@ -123,10 +129,14 @@ class VoiceBot:
         elif self.llm == "echo":  # two sentences, so sentence-by-sentence TTS is exercised
             chunks = _once(f"আপনি বলেছেন: {text}। আর কিছু জানতে চাইলে বলুন।")
         else:
-            chunks = self._llm_any(text, history, info)
+            chunks = self._llm_any(text, history, info, short)
+        one = short and not say and text and self.llm != "echo"  # stop after the first sentence
+        info["reply_len"] = "short" if short else "normal"
         buf, n, short, merged = "", 0, "", 0  # short: pieces under MIN_SENTENCE_CHARS waiting for the next sentence
         try:
             async for piece in chunks:
+                if one and n:
+                    break
                 buf += piece
                 done, buf = split_done(buf)
                 for s in done:
@@ -140,23 +150,28 @@ class VoiceBot:
                         info["merged"] = merged
                         n += 1
                         yield s
+                        if one:
+                            break
         except Exception as e:  # rate limit, bad key, network: apologise rather than go silent
             info["error"] = f"{type(e).__name__}: {e}"
             if n == 0 and not short:
                 buf = SORRY_BUSY
+        if one and n:  # short reply already said: drop the rest and close the LLM stream
+            await chunks.aclose()
+            return
         rest = speakable(buf)
         if short or rest:
             info["merged"] = (merged + 1 if short and rest else merged) if short else 0
             info.setdefault("first_s", time.perf_counter() - t0)
             yield f"{short} {rest}".strip()
 
-    async def _llm_any(self, text: str, history: list[dict], info: dict):
+    async def _llm_any(self, text: str, history: list[dict], info: dict, short: bool = False):
         """The first model that answers; the next one is tried only if a model fails before giving any text."""
         errs = []
         for m in self.llm_models:
             got = False
             try:
-                async for piece in self._llm_stream(text, history, m):
+                async for piece in self._llm_stream(text, history, m, short):
                     if not got:
                         got, info["model"] = True, m
                     yield piece
@@ -167,14 +182,15 @@ class VoiceBot:
                 errs.append(f"{m}: {type(e).__name__}: {str(e)[:200]}")
         raise RuntimeError(" | ".join(errs))
 
-    async def _llm_stream(self, text: str, history: list[dict], model: str):
+    async def _llm_stream(self, text: str, history: list[dict], model: str, short: bool = False):
         """Text pieces from an OpenAI-style streaming chat completion (server-sent events)."""
-        msgs = [{"role": "system", "content": self.prompt}]
+        msgs = [{"role": "system", "content": self.prompt + ("\n" + SHORT_RULE if short else "")}]
         for h in history[-HISTORY_TURNS:]:
             if h.get("text"):
                 msgs.append({"role": "assistant" if h.get("role") == "bot" else "user", "content": str(h["text"])[:2000]})
         msgs.append({"role": "user", "content": text})
-        body = {"model": model, "messages": msgs, "stream": True, "max_tokens": self.llm_max_tokens}
+        body = {"model": model, "messages": msgs, "stream": True,
+                "max_tokens": min(self.llm_max_tokens, self.llm_short_max_tokens) if short else self.llm_max_tokens}
         if self.llm_reasoning:
             body["reasoning_effort"] = self.llm_reasoning
         async with self.http.stream("POST", self.llm_url, json=body, timeout=self.llm_timeout,
