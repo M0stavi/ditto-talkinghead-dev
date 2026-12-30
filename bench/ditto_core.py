@@ -401,6 +401,14 @@ class DittoRunner:
             return np.zeros((0, h, w, 3), np.uint8)
         return np.stack(frames)
 
+    def render_kp(self, x_s, x_d, frame_idx: int = 0) -> np.ndarray:
+        """warp -> decode -> putback for given final keypoints (as MotionStitch returns them) on the current
+        source (the last prepared / ThreadedTurn image). render_kp(x_s, x_s) = the photo with neutral motion."""
+        sdk, si = self.sdk, self.sdk.source_info
+        f_3d = sdk.warp_f3d(si["f_s_lst"][frame_idx], x_s, x_d)
+        img = sdk.decode_f3d.decode_batch([f_3d])[0] if self.decode_max_batch > 1 else sdk.decode_f3d(f_3d)
+        return sdk.putback(si["img_rgb_lst"][frame_idx], img, si["M_c2o_lst"][frame_idx]).copy()
+
     def _render_batched(self, items, stages: dict) -> np.ndarray:
         """Same as _render, but the decoder runs once for the whole chunk (batched TensorRT engine)."""
         sdk, si = self.sdk, self.sdk.source_info
@@ -620,19 +628,30 @@ class _CachedRegistrar:
 class _StitchProxy:
     """Stands in for StreamSDK.motion_stitch when liveliness is on: sets the 'relax' offset the moment d0 exists (in
     threaded mode Ditto's audio2motion thread sets it) and lets liveliness adjust each frame's motion (c4 head gain)
-    before MotionStitch runs. Everything else is forwarded unchanged."""
+    before MotionStitch runs. Everything else is forwarded unchanged.
+    kp_hook(i, x_s, x_d) -> x_d (optional): sees the final keypoints of frame i after MotionStitch (what warp gets)
+    and may record or replace them; with render_kp() this renders any keypoints (idle bridges, reference frame)."""
 
-    def __init__(self, ms, live):
+    def __init__(self, ms, live, kp_hook=None):
         object.__setattr__(self, "_ms", ms)
         object.__setattr__(self, "_live", live)
         object.__setattr__(self, "_relaxed", False)
+        object.__setattr__(self, "_hook", kp_hook)
+        object.__setattr__(self, "_n", 0)
 
     def __call__(self, x_s_info, x_d_info, **kw):
-        x_d_info = self._live.pre_stitch(self._ms, x_s_info, x_d_info)
-        if not self._relaxed and self._ms.d0 is not None:
-            self._live.on_d0(self._ms)
-            object.__setattr__(self, "_relaxed", True)
-        return self._ms(x_s_info, x_d_info, **kw)
+        if self._live is not None:
+            x_d_info = self._live.pre_stitch(self._ms, x_s_info, x_d_info)
+            if not self._relaxed and self._ms.d0 is not None:
+                self._live.on_d0(self._ms)
+                object.__setattr__(self, "_relaxed", True)
+        out = self._ms(x_s_info, x_d_info, **kw)
+        if self._hook is None:
+            return out
+        x_s, x_d = out
+        x_d = self._hook(self._n, x_s, x_d)
+        object.__setattr__(self, "_n", self._n + 1)
+        return x_s, x_d
 
     def __getattr__(self, name):
         return getattr(self._ms, name)
@@ -647,7 +666,7 @@ class ThreadedTurn:
     feed(slice, last) pushes HuBERT windows exactly like inference.run(online) via SDK.run_chunk; frames are collected
     by a writer stand-in and read with take(). This is the fastest streaming path, but has no per-stage timing."""
 
-    def __init__(self, runner: "DittoRunner", image, size=None, live_seed=None):
+    def __init__(self, runner: "DittoRunner", image, size=None, live_seed=None, kp_hook=None):
         import queue
         import threading
         self.r, sdk = runner, runner.sdk
@@ -690,7 +709,8 @@ class ThreadedTurn:
         sdk.writer = _Tap()
         if live:
             live.attach(sdk.motion_stitch, sdk.source_info)
-            sdk.motion_stitch = _StitchProxy(sdk.motion_stitch, live)
+        if live or kp_hook:
+            sdk.motion_stitch = _StitchProxy(sdk.motion_stitch, live, kp_hook)
         self.prepare_s = time.perf_counter() - t0
         self.hub_buf = np.zeros(CHUNKSIZE[0] * HOP, dtype=np.float32)
         self.hub_off = self.hub_pos = 0
